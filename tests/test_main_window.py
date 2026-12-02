@@ -1,10 +1,11 @@
 import json
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from pyde.keybindings import to_key_sequence
 from pyde.main_window import MainWindow
@@ -914,9 +915,10 @@ def readme(tmp_path):
     return path
 
 
-def choose(window, label):
-    """Pick an item in the Raw/Preview picker, as a click on it would."""
-    picker = window.view_picker
+def choose(window, label, side=None):
+    """Pick an item in the Raw/Preview picker, as a click on it would. The
+    picker is the one on the side in use, unless another side is given."""
+    picker = (side or window.tabs).view_picker
     picker.setCurrentIndex(picker.findText(label))
     picker.activated.emit(picker.currentIndex())
 
@@ -924,22 +926,22 @@ def choose(window, label):
 def test_the_picker_shows_only_for_files_that_have_a_preview(
     window, file, readme, tmp_path
 ):
-    assert not window.view_picker.isVisibleTo(window)
+    assert not window.tabs.view_picker.isVisibleTo(window)
 
     window.open_file(file)
-    assert not window.view_picker.isVisibleTo(window)
+    assert not window.tabs.view_picker.isVisibleTo(window)
 
     window.open_file(readme)
-    assert window.view_picker.isVisibleTo(window)
-    assert window.view_picker.currentText() == "Raw"
+    assert window.tabs.view_picker.isVisibleTo(window)
+    assert window.tabs.view_picker.currentText() == "Raw"
 
     for name in ("data.csv", "data.tsv"):
         (tmp_path / name).write_text("a\n1\n")
         window.open_file(tmp_path / name)
-        assert window.view_picker.isVisibleTo(window)
+        assert window.tabs.view_picker.isVisibleTo(window)
 
     window.tabs.setCurrentIndex(0)
-    assert not window.view_picker.isVisibleTo(window)
+    assert not window.tabs.view_picker.isVisibleTo(window)
 
 
 def test_choosing_preview_renders_the_file_and_raw_brings_the_text_back(window, readme):
@@ -973,11 +975,11 @@ def test_each_tab_remembers_its_own_choice(window, readme, tmp_path):
     window.open_file(readme)
     choose(window, "Preview")
     window.open_file(other)
-    assert window.view_picker.currentText() == "Raw"
+    assert window.tabs.view_picker.currentText() == "Raw"
 
     window.tabs.setCurrentIndex(0)
 
-    assert window.view_picker.currentText() == "Preview"
+    assert window.tabs.view_picker.currentText() == "Preview"
     assert window.current_view().previewing
 
 
@@ -987,11 +989,11 @@ def test_the_toggle_preview_key_switches_back_and_forth(window, readme, wait_unt
 
     press(window, "cmd+shift+v")
     assert window.current_view().previewing
-    assert window.view_picker.currentText() == "Preview"
+    assert window.tabs.view_picker.currentText() == "Preview"
 
     press(window, "cmd+shift+v")
     assert not window.current_view().previewing
-    assert window.view_picker.currentText() == "Raw"
+    assert window.tabs.view_picker.currentText() == "Raw"
 
 
 def test_toggling_preview_on_a_file_without_one_explains_itself(window, file):
@@ -1012,7 +1014,7 @@ def test_find_leaves_the_preview_so_that_the_text_can_be_searched(window, readme
     run(window, "edit.find")
 
     assert not window.current_view().previewing
-    assert window.view_picker.currentText() == "Raw"
+    assert window.tabs.view_picker.currentText() == "Raw"
     assert not window.find_bar.isHidden()
     window.find_bar.find_field.setText("bold")
     run(window, "edit.findNext")
@@ -1026,11 +1028,11 @@ def test_saving_under_a_name_with_a_preview_brings_the_picker(
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(target), ""))
     window.new_file()
     window.current_editor().insertPlainText("# Notes\n")
-    assert not window.view_picker.isVisibleTo(window)
+    assert not window.tabs.view_picker.isVisibleTo(window)
 
     window.save()
 
-    assert window.view_picker.isVisibleTo(window)
+    assert window.tabs.view_picker.isVisibleTo(window)
 
 
 def test_saving_a_previewed_file_as_a_kind_without_one_returns_to_the_text(
@@ -1044,7 +1046,7 @@ def test_saving_a_previewed_file_as_a_kind_without_one_returns_to_the_text(
     run(window, "file.saveAs")
 
     assert not window.current_view().previewing
-    assert not window.view_picker.isVisibleTo(window)
+    assert not window.tabs.view_picker.isVisibleTo(window)
 
 
 def test_a_previewed_file_with_unsaved_changes_still_asks_before_closing(
@@ -1286,3 +1288,480 @@ def test_closing_the_window_stops_a_search(window, haystack):
     window.close()
 
     assert not window.search_panel.searching
+
+
+# Dropping files and folders
+
+COPY, REFUSED = Qt.DropAction.CopyAction, Qt.DropAction.IgnoreAction
+
+
+def drop(window, paths=(), onto=None, text=None, urls=None):
+    """Drag files, or text, over part of the window and let go of them there.
+
+    The events go to the window the way the system sends them, which leaves
+    Qt to work out which widget each is for. Returns what the window said it
+    did with the drop: copied it, or refused it.
+    """
+    data = QMimeData()
+    if paths or urls:
+        data.setUrls(urls or [QUrl.fromLocalFile(str(path)) for path in paths])
+    if text is not None:
+        data.setText(text)
+    onto = onto or window.centralWidget()
+    point = QPointF(onto.mapTo(window, onto.rect().center()))
+    details = (
+        Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
+        data,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    enter = QDragEnterEvent(point, *details)
+    QApplication.sendEvent(window.windowHandle(), enter)
+    if not enter.isAccepted():
+        return REFUSED
+    # Qt accepts each move the way the entry was accepted, before sending it.
+    move = QDragMoveEvent(point, *details)
+    move.setDropAction(enter.dropAction())
+    move.accept()
+    QApplication.sendEvent(window.windowHandle(), move)
+    released = QDropEvent(point, *details)
+    QApplication.sendEvent(window.windowHandle(), released)
+    return released.dropAction() if released.isAccepted() else REFUSED
+
+
+@pytest.fixture
+def dropped(tmp_path):
+    """A file outside the open folder, to drag in."""
+    path = tmp_path / "elsewhere" / "dropped.txt"
+    path.parent.mkdir()
+    path.write_text("dropped\n")
+    return path
+
+
+@pytest.mark.parametrize(
+    "place", ["placeholder", "file tree", "editor", "preview", "terminal"]
+)
+def test_a_file_dropped_anywhere_on_the_window_opens_in_a_tab(
+    window, two_files, readme, dropped, wait_until, place
+):
+    window.open_folder(two_files)
+    show(window, wait_until)
+    if place == "placeholder":
+        onto = window.centralWidget()
+    elif place == "file tree":
+        onto = window.file_tree
+    elif place == "terminal":
+        onto = window.terminal_view
+    else:
+        onto = window.open_file(readme)
+        if place == "preview":
+            window.set_previewing(True)
+            onto = window.current_view().currentWidget()
+
+    assert drop(window, [dropped], onto) == COPY
+
+    editor = window.current_editor()
+    assert editor.path == dropped
+    assert editor.toPlainText() == "dropped\n"
+    assert editor.hasFocus()
+    assert tab_titles(window)[-1] == "dropped.txt"
+
+
+def test_a_file_dropped_on_the_editor_is_not_typed_into_it(
+    window, file, dropped, wait_until
+):
+    editor = window.open_file(file)
+    show(window, wait_until)
+
+    drop(window, [dropped], editor)
+
+    assert editor.toPlainText() == "hello\n"
+    assert not editor.document().isModified()
+
+
+def test_text_dragged_into_the_editor_is_still_typed_there(window, file, wait_until):
+    editor = window.open_file(file)
+    show(window, wait_until)
+
+    assert drop(window, onto=editor, text="dragged words") != REFUSED
+
+    assert "dragged words" in editor.toPlainText()
+    assert tab_titles(window) == ["notes.txt •"]
+
+
+def test_a_dropped_folder_becomes_the_open_folder(window, two_files, wait_until):
+    show(window, wait_until)
+
+    assert drop(window, [two_files]) == COPY
+
+    assert window.folder == two_files
+    assert not window.file_tree_dock.isHidden()
+    assert tab_titles(window) == []
+
+
+def test_files_and_a_folder_dropped_together_all_open(
+    window, two_files, dropped, file, wait_until
+):
+    show(window, wait_until)
+
+    drop(window, [dropped, two_files, file])
+
+    assert window.folder == two_files
+    assert tab_titles(window) == ["dropped.txt", "notes.txt"]
+    assert window.statusBar().currentMessage() == ""
+
+
+def test_only_the_first_of_several_dropped_folders_is_opened(
+    window, two_files, dropped, wait_until
+):
+    show(window, wait_until)
+
+    drop(window, [two_files, dropped.parent])
+
+    assert window.folder == two_files
+    assert window.statusBar().currentMessage() == (
+        "Opened project only: one folder can be open at a time"
+    )
+
+
+def test_a_drag_with_no_files_in_it_is_refused(window, two_files, wait_until):
+    window.open_folder(two_files)
+    show(window, wait_until)
+    link = [QUrl("https://example.com/page.html")]
+
+    assert drop(window, urls=link, onto=window.file_tree) == REFUSED
+    assert drop(window, text="words", onto=window.file_tree) == REFUSED
+
+    assert tab_titles(window) == []
+
+
+# Side by side
+
+
+def open_files(window, folder, *names):
+    """Open files with these names, making them first. Returns their editors."""
+    for name in names:
+        (folder / name).write_text(f"{name}\n")
+    return [window.open_file(folder / name) for name in names]
+
+
+def side_titles(window):
+    """The titles of the tabs on each side, from left to right."""
+    return [
+        [side.tabText(index) for index in range(side.count())]
+        for side in window.sides()
+    ]
+
+
+def test_moving_a_tab_to_the_other_side_shows_two_files_side_by_side(
+    window, tmp_path, wait_until
+):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    show(window, wait_until)
+    assert side_titles(window) == [["a.txt", "b.txt"], []]
+    assert window.sides()[1].isHidden()
+
+    press(window, "cmd+\\")
+
+    left, right = window.sides()
+    assert side_titles(window) == [["a.txt"], ["b.txt"]]
+    assert a.isVisible() and b.isVisible()
+    # Each has half the width, but for the divider between them.
+    wait_until(lambda: 0 < window.centralWidget().width() - 2 * right.width() < 20)
+    assert abs(left.width() - right.width()) <= 1
+    assert right.tabToolTip(0) == str(tmp_path / "b.txt")
+    # The file that moved is still the one being worked in.
+    assert window.tabs is right
+    assert window.current_editor() is b
+    assert b.hasFocus()
+
+
+def test_moving_a_sides_last_tab_back_makes_the_window_whole_again(window, tmp_path):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    run(window, "view.moveTabToOtherSide")
+
+    run(window, "view.moveTabToOtherSide")
+
+    left, right = window.sides()
+    assert side_titles(window) == [["a.txt", "b.txt"], []]
+    assert right.isHidden()
+    assert window.tabs is left
+    assert window.current_editor() is b
+
+
+def test_a_lone_tab_has_nothing_to_show_beside(window, file):
+    run(window, "view.moveTabToOtherSide")
+    assert window.statusBar().currentMessage() == (
+        "Open two files to see them side by side"
+    )
+    window.statusBar().clearMessage()
+    window.open_file(file)
+
+    run(window, "view.moveTabToOtherSide")
+
+    assert side_titles(window) == [["notes.txt"], []]
+    assert window.statusBar().currentMessage() == (
+        "Open two files to see them side by side"
+    )
+
+
+def test_two_markdown_files_can_be_previewed_side_by_side(
+    window, readme, tmp_path, wait_until
+):
+    other = tmp_path / "OTHER.md"
+    other.write_text("plain\n")
+    window.open_file(readme)
+    window.open_file(other)
+    show(window, wait_until)
+    press(window, "cmd+\\")
+    left, right = window.sides()
+
+    press(window, "cmd+shift+v")
+    choose(window, "Preview", left)
+
+    for side in (left, right):
+        assert side.currentWidget().previewing
+        assert side.currentWidget().currentWidget().isVisible()
+        assert side.view_picker.isVisibleTo(window)
+        assert side.view_picker.currentText() == "Preview"
+    assert left.currentWidget().currentWidget().toPlainText() == (
+        "Title\nSome bold text."
+    )
+    assert right.currentWidget().currentWidget().toPlainText() == "plain"
+    # The picker that was used last says which side is in use.
+    assert window.tabs is left
+
+    choose(window, "Raw", right)
+
+    assert not right.currentWidget().previewing
+    assert left.currentWidget().previewing
+    assert window.current_editor().path == other
+
+
+def test_a_tab_keeps_its_preview_when_it_moves_across(window, readme, file):
+    window.open_file(file)
+    window.open_file(readme)
+    choose(window, "Preview")
+
+    run(window, "view.moveTabToOtherSide")
+
+    assert window.current_view().previewing
+    assert window.tabs.view_picker.currentText() == "Preview"
+    assert not window.sides()[0].view_picker.isVisibleTo(window)
+
+
+def test_a_file_opens_on_the_side_in_use(window, tmp_path):
+    open_files(window, tmp_path, "a.txt", "b.txt")
+    run(window, "view.moveTabToOtherSide")
+
+    open_files(window, tmp_path, "c.txt")
+    assert side_titles(window) == [["a.txt"], ["b.txt", "c.txt"]]
+
+    run(window, "view.focusOtherSide")
+    open_files(window, tmp_path, "d.txt")
+    assert side_titles(window) == [["a.txt", "d.txt"], ["b.txt", "c.txt"]]
+
+
+def test_a_file_already_open_on_the_other_side_is_shown_there(window, tmp_path):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    run(window, "view.moveTabToOtherSide")
+
+    again = window.open_file(tmp_path / "a.txt")
+
+    assert again is a
+    assert side_titles(window) == [["a.txt"], ["b.txt"]]
+    assert window.tabs is window.sides()[0]
+    assert window.current_editor() is a
+
+
+def test_a_file_clicked_in_the_tree_is_shown_on_the_side_it_is_open_on(
+    window, two_files, wait_until
+):
+    window.open_folder(two_files)
+    a = window.open_file(two_files / "a.txt")
+    window.open_file(two_files / "b.txt")
+    show(window, wait_until)
+    press(window, "cmd+\\")
+
+    click_in_tree(window, wait_until, "a.txt")
+
+    assert side_titles(window) == [["a.txt"], ["b.txt"]]
+    assert window.current_editor() is a
+    assert window.file_tree.hasFocus()
+
+
+def test_typing_follows_to_a_file_shown_on_the_other_side(
+    window, two_files, wait_until
+):
+    a = window.open_file(two_files / "a.txt")
+    b = window.open_file(two_files / "b.txt")
+    show(window, wait_until)
+    press(window, "cmd+\\")
+    assert b.hasFocus()
+
+    # Shown the way a click in the tree shows a file, which leaves keyboard
+    # focus where it is unless that is in another file.
+    window.file_tree.file_clicked.emit(two_files / "a.txt")
+
+    assert window.current_editor() is a
+    assert a.hasFocus()
+
+
+def test_the_focus_key_moves_between_the_sides(window, tmp_path, wait_until):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    show(window, wait_until)
+    # With one side there is nowhere to go.
+    press(window, "cmd+k cmd+\\")
+    assert b.hasFocus()
+    press(window, "cmd+\\")
+
+    press(window, "cmd+k cmd+\\")
+    assert a.hasFocus()
+    assert window.current_editor() is a
+
+    press(window, "cmd+k cmd+\\")
+    assert b.hasFocus()
+    assert window.current_editor() is b
+
+
+def test_clicking_in_a_file_makes_its_side_the_one_in_use(window, tmp_path, wait_until):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    show(window, wait_until)
+    press(window, "cmd+\\")
+    left, right = window.sides()
+
+    QTest.mouseClick(a.viewport(), Qt.MouseButton.LeftButton)
+    assert window.tabs is left
+    assert window.current_editor() is a
+
+    # So does clicking its tab, and typing then goes to its file.
+    bar = right.tabBar()
+    QTest.mouseClick(bar, Qt.MouseButton.LeftButton, pos=bar.tabRect(0).center())
+    assert window.tabs is right
+    assert b.hasFocus()
+
+
+def test_commands_act_on_the_file_of_the_side_in_use(window, tmp_path):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    run(window, "view.moveTabToOtherSide")
+    a.appendPlainText("more")
+    b.appendPlainText("more")
+    assert side_titles(window) == [["a.txt •"], ["b.txt •"]]
+    run(window, "view.focusOtherSide")
+
+    run(window, "file.save")
+    window.find_bar.find_field.setText("more")
+    run(window, "edit.findNext")
+
+    assert side_titles(window) == [["a.txt"], ["b.txt •"]]
+    assert (tmp_path / "b.txt").read_text() == "b.txt\n"
+    assert a.textCursor().selectedText() == "more"
+    assert not b.textCursor().hasSelection()
+
+
+def test_the_tab_keys_stay_on_the_side_in_use(window, tmp_path):
+    a, b, c = open_files(window, tmp_path, "a.txt", "b.txt", "c.txt")
+    run(window, "view.moveTabToOtherSide")
+    run(window, "view.focusOtherSide")
+    assert window.current_editor() is b
+
+    run(window, "view.nextTab")
+    assert window.current_editor() is a
+
+    run(window, "view.previousTab")
+    assert window.current_editor() is b
+    assert side_titles(window) == [["a.txt", "b.txt"], ["c.txt"]]
+
+
+def test_closing_a_tab_carries_on_in_the_next_one_on_its_side(
+    window, tmp_path, wait_until
+):
+    a, b, c = open_files(window, tmp_path, "a.txt", "b.txt", "c.txt")
+    show(window, wait_until)
+    press(window, "cmd+\\")
+    run(window, "view.focusOtherSide")
+    press(window, "cmd+\\")
+    assert side_titles(window) == [["a.txt"], ["c.txt", "b.txt"]]
+
+    press(window, "cmd+w")
+
+    assert side_titles(window) == [["a.txt"], ["c.txt"]]
+    assert window.tabs is window.sides()[1]
+    assert c.hasFocus()
+
+
+def test_closing_a_sides_last_tab_gives_the_other_the_whole_window(
+    window, tmp_path, wait_until
+):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    show(window, wait_until)
+    press(window, "cmd+\\")
+
+    press(window, "cmd+w")
+
+    left, right = window.sides()
+    assert side_titles(window) == [["a.txt"], []]
+    assert right.isHidden()
+    wait_until(lambda: left.width() == window.centralWidget().width())
+    assert window.tabs is left
+    assert a.hasFocus()
+
+
+def test_the_side_left_with_tabs_is_the_one_a_tab_moves_right_from(window, tmp_path):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    run(window, "view.moveTabToOtherSide")
+    run(window, "view.focusOtherSide")
+
+    # Closing the tab at the left leaves the one that was at the right.
+    window.close_tab()
+    assert side_titles(window) == [["b.txt"], []]
+    assert window.current_editor() is b
+
+    open_files(window, tmp_path, "c.txt")
+    run(window, "view.moveTabToOtherSide")
+    assert side_titles(window) == [["b.txt"], ["c.txt"]]
+
+
+def test_a_tabs_close_button_closes_it_on_whichever_side_it_is(window, tmp_path):
+    a, b, c = open_files(window, tmp_path, "a.txt", "b.txt", "c.txt")
+    run(window, "view.moveTabToOtherSide")
+    left = window.sides()[0]
+
+    left.tabCloseRequested.emit(0)
+
+    assert side_titles(window) == [["b.txt"], ["c.txt"]]
+    # The side being worked in is still the one in use.
+    assert window.current_editor() is c
+
+
+def test_closing_the_window_saves_changes_on_the_side_not_in_use(
+    window, tmp_path, monkeypatch
+):
+    answer_unsaved_changes(monkeypatch, BUTTON.Save)
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    run(window, "view.moveTabToOtherSide")
+    a.appendPlainText("more")
+
+    assert window.close()
+
+    assert (tmp_path / "a.txt").read_text() == "a.txt\n\nmore"
+    assert (tmp_path / "b.txt").read_text() == "b.txt\n"
+
+
+def test_a_file_dropped_on_a_side_opens_on_that_side(
+    window, tmp_path, dropped, wait_until
+):
+    a, b = open_files(window, tmp_path, "a.txt", "b.txt")
+    show(window, wait_until)
+    press(window, "cmd+\\")
+
+    drop(window, [dropped], onto=a)
+
+    assert side_titles(window) == [["a.txt", "dropped.txt"], ["b.txt"]]
+    assert window.current_editor().path == dropped
+    assert window.current_editor().hasFocus()
+
+    # Dropped anywhere else, a file opens on the side in use.
+    (tmp_path / "c.txt").write_text("")
+    drop(window, [tmp_path / "c.txt"], onto=window.terminal_view)
+    assert side_titles(window) == [["a.txt", "dropped.txt", "c.txt"], ["b.txt"]]

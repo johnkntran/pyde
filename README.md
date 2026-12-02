@@ -77,6 +77,34 @@ edit it; Find does that for you.
 - A `.csv` file is split on commas only, so one that uses semicolons shows as
   a single column.
 
+## Side by side
+
+To see two files at once, press `cmd+\` (**Move Tab to Other Side**, in the
+View menu). The current tab moves to the right half of the window, beside the
+tabs it left. Each side has its own tabs and its own Raw/Preview picker, so
+two Markdown files can be previewed next to each other.
+
+- Press `cmd+\` again to send a tab back across. A side goes away when its
+  last tab is moved or closed, and the other then has the whole window.
+- The side in use is the one you last clicked or typed in. Files open there,
+  and Save, Find, Close Tab, and the keys that step through the tabs work
+  there. Press `cmd+k cmd+\` (**Focus Other Side**) to switch sides from the
+  keyboard.
+- A file has one tab. Opening a file that is already open on the other side
+  shows it where it is.
+- Drag the divider between the sides to give one of them more room.
+
+## Drag and drop
+
+Drag files or a folder onto Pyde's window, from the Finder or from another
+app, to open them. Each file opens in a tab, and a folder becomes the folder
+Pyde has open, as **Open Folder…** would make it.
+
+- With the window split in two, a file dropped on one of the sides opens on
+  that side. Dropped anywhere else, it opens on the side in use.
+- Only one folder can be open, so of several dropped together the first is
+  the one opened.
+
 ## Dev containers
 
 When the folder you open has a `.devcontainer/devcontainer.json` (or a
