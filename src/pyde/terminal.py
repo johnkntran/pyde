@@ -163,6 +163,11 @@ class TerminalView(QWebEngineView):
         self._session.output.connect(self._wrote)
         self._session.exited.connect(self._exited)
 
+        # A web view loads a file dropped on it in place of its page, which
+        # would be the end of the terminal. This and `eventFilter` leave what
+        # is dragged over the terminal to the window instead.
+        self.setAcceptDrops(False)
+
         self._bridge = _Bridge(self)
         channel = QWebChannel(self)
         channel.registerObject("pty", self._bridge)
@@ -253,6 +258,10 @@ class TerminalView(QWebEngineView):
             if self._is_shortcut(event.keyCombination()):
                 event.ignore()
                 return True
+        elif event.type() == QEvent.Type.DragEnter:
+            # Nothing may be dropped on the page; see `__init__`.
+            event.ignore()
+            return True
         return super().eventFilter(watched, event)
 
     def _is_shortcut(self, key: QKeyCombination) -> bool:

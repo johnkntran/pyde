@@ -3,8 +3,9 @@
 import re
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QMimeData, QRect, QSize, Qt
 from PySide6.QtGui import (
+    QDragEnterEvent,
     QFontDatabase,
     QKeyEvent,
     QPainter,
@@ -23,6 +24,11 @@ FONT_SIZE = 13
 GUTTER_PADDING = 8
 
 _KEEP_ANCHOR = QTextCursor.MoveMode.KeepAnchor
+
+
+def dropped_paths(data: QMimeData) -> list[Path]:
+    """The files and folders among what is being dragged, or was dropped."""
+    return [Path(url.toLocalFile()) for url in data.urls() if url.isLocalFile()]
 
 
 class _LineNumberArea(QWidget):
@@ -123,6 +129,14 @@ class CodeEditor(QPlainTextEdit):
         lexer = lexer_for(self.path.name, self.toPlainText())
         if lexer is not None:
             self._highlighter = SyntaxHighlighter(self.document(), lexer)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if dropped_paths(event.mimeData()):
+            # Files are for the window to open. A text widget left to itself
+            # would type their addresses into the document.
+            event.ignore()
+        else:
+            super().dragEnterEvent(event)
 
     # Line numbers
 

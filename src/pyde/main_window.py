@@ -3,16 +3,17 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, Qt
-from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtCore import QPoint, QStandardPaths, Qt
+from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
-    QComboBox,
+    QApplication,
     QDockWidget,
     QFileDialog,
     QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
+    QSplitter,
     QStackedWidget,
     QStyle,
     QTabWidget,
@@ -30,8 +31,9 @@ from pyde.devcontainer.config import (
     load_config,
 )
 from pyde.devcontainer.controller import DevContainer
-from pyde.editor import CodeEditor
+from pyde.editor import CodeEditor, dropped_paths
 from pyde.file_list import list_files
+from pyde.file_tabs import FileTabs
 from pyde.file_tree import FileTree
 from pyde.find_bar import PARAGRAPH_SEPARATOR, FindBar
 from pyde.keybindings import Keybindings
@@ -73,29 +75,22 @@ class MainWindow(QMainWindow):
         self._in_container = False
 
         # The middle of the window: one tab per open file, or a placeholder
-        # when there are none, with the find bar underneath.
-        self.tabs = QTabWidget(documentMode=True, tabsClosable=True, movable=True)
-        self.tabs.tabCloseRequested.connect(self.close_tab)
-        # At the right of the tab bar, for files that have a preview: whether
-        # the current file shows as its raw text or as that preview.
-        self.view_picker = QComboBox()
-        self.view_picker.addItems(["Raw", "Preview"])
-        self.view_picker.activated.connect(
-            lambda choice: self.set_previewing(choice == 1)
-        )
-        self.tabs.setCornerWidget(self.view_picker)
-        self.tabs.currentChanged.connect(self._update_view_picker)
-        placeholder = QLabel(f"Pyde {__version__}")
-        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        placeholder.setEnabled(False)
-        stack = QStackedWidget()
-        stack.addWidget(placeholder)
-        stack.addWidget(self.tabs)
-        self.tabs.currentChanged.connect(
-            lambda index: stack.setCurrentWidget(
-                self.tabs if index >= 0 else placeholder
-            )
-        )
+        # when there are none, with the find bar underneath. The tabs are in
+        # two sets, side by side, so that two files can be seen at once. A
+        # side shows only while it has tabs, and one that has them is kept at
+        # the left, so the window looks split only once a tab is moved across.
+        self._splitter = QSplitter(childrenCollapsible=False)
+        for _ in range(2):
+            self._splitter.addWidget(self._new_side())
+        # The side in use: the one whose file was last shown or typed in.
+        self.tabs: FileTabs = self._splitter.widget(0)
+        QApplication.instance().focusChanged.connect(self._focus_moved)
+        self._placeholder = QLabel(f"Pyde {__version__}")
+        self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._placeholder.setEnabled(False)
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._placeholder)
+        self._stack.addWidget(self._splitter)
         self.find_bar = FindBar(self.current_editor)
         self.notice_bar = NoticeBar()
         central = QWidget()
@@ -103,9 +98,11 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.notice_bar)
-        layout.addWidget(stack)
+        layout.addWidget(self._stack)
         layout.addWidget(self.find_bar)
         self.setCentralWidget(central)
+        # Files and folders dragged onto the window are opened.
+        self.setAcceptDrops(True)
 
         self.file_tree = FileTree()
         # A click shows a file and leaves the tree to be browsed on through. A
@@ -226,6 +223,18 @@ class MainWindow(QMainWindow):
             ("view.nextTab", "Next Tab", self.next_tab, "ctrl+tab"),
             ("view.previousTab", "Previous Tab", self.previous_tab, "ctrl+shift+tab"),
             (
+                "view.moveTabToOtherSide",
+                "Move Tab to Other Side",
+                self.move_tab_to_other_side,
+                "cmd+\\",
+            ),
+            (
+                "view.focusOtherSide",
+                "Focus Other Side",
+                self.focus_other_side,
+                "cmd+k cmd+\\",
+            ),
+            (
                 "view.togglePreview",
                 "Toggle Preview",
                 self.toggle_preview,
@@ -277,7 +286,8 @@ class MainWindow(QMainWindow):
         return view.editor if view else None
 
     def editors(self) -> list[CodeEditor]:
-        return [self.tabs.widget(index).editor for index in range(self.tabs.count())]
+        """The editor of every open file, on either side."""
+        return [view.editor for side in self.sides() for view in side.views()]
 
     def open_path(self, path: Path) -> None:
         """Open a folder in the file tree, or a file in a tab."""
@@ -296,17 +306,18 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._offer_container()
 
-    def open_file(self, path: Path, focus: bool = True) -> CodeEditor | None:
+    def open_file(
+        self, path: Path, focus: bool = True, side: FileTabs | None = None
+    ) -> CodeEditor | None:
         """Show a file in a tab, reusing its tab if it is already open.
 
+        A new tab goes on the side in use, unless `side` names the other one.
         Keyboard focus moves to the file, unless `focus` is false.
         """
         path = path.resolve()
         for editor in self.editors():
             if editor.path == path:
-                self.tabs.setCurrentWidget(editor.parentWidget())
-                if focus:
-                    self._focus_file()
+                self._show(editor.parentWidget(), focus)
                 return editor
 
         editor = CodeEditor()
@@ -317,7 +328,7 @@ class MainWindow(QMainWindow):
             self._report(f"Cannot open {path.name}: {reason}")
             editor.deleteLater()
             return None
-        self._add_tab(editor, focus)
+        self._add_tab(editor, focus, side)
         return editor
 
     def new_file(self) -> None:
@@ -405,19 +416,30 @@ class MainWindow(QMainWindow):
         chosen, _ = QFileDialog.getSaveFileName(self, "Save As", start)
         return bool(chosen) and self._write(editor, Path(chosen))
 
-    def close_tab(self, index: int | None = None) -> bool:
-        """Close a tab, by default the current one. Returns whether it closed.
+    def close_tab(self, view: FileView | None = None) -> bool:
+        """Close a file's tab, by default the current one. Returns whether it
+        closed.
 
         With no tabs open this does nothing. It never closes the window:
         quitting is cmd+q's job.
         """
-        view = self.current_view() if index is None else self.tabs.widget(index)
+        if view is None:
+            view = self.current_view()
         if view is None:
             return False
         if not self._may_close(view.editor):
             return False
-        self.tabs.removeTab(self.tabs.indexOf(view))
+        typing = view.isAncestorOf(self.focusWidget())
+        side = self._side_of(view)
+        side.removeTab(side.indexOf(view))
         view.deleteLater()
+        if typing:
+            # Carry on in the file that shows in its place, or in the one
+            # across the window if this was the last tab on its side. Qt has
+            # moved keyboard focus already, but to whatever was next in line.
+            if side.count():
+                self.tabs = side
+            self._focus_file()
         return True
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -433,7 +455,8 @@ class MainWindow(QMainWindow):
         """Offer to save an editor's unsaved changes. False means canceled."""
         if not editor.document().isModified():
             return True
-        self.tabs.setCurrentWidget(editor.parentWidget())
+        # Saving saves the current file, so that is what this one becomes.
+        self._show(editor.parentWidget())
         buttons = QMessageBox.StandardButton
         answer = QMessageBox.warning(
             self,
@@ -457,24 +480,122 @@ class MainWindow(QMainWindow):
 
     # Tabs and panels
 
-    def _add_tab(self, editor: CodeEditor, focus: bool = True) -> None:
+    def _add_tab(
+        self, editor: CodeEditor, focus: bool = True, side: FileTabs | None = None
+    ) -> None:
         view = FileView(editor)
-        self.tabs.addTab(view, "")
+        (side or self.tabs).addTab(view, "")
         editor.document().modificationChanged.connect(
             lambda _modified: self._label_tab(editor)
         )
         self._label_tab(editor)
-        self.tabs.setCurrentWidget(view)
-        if focus:
-            editor.setFocus()
+        self._show(view, focus)
 
     def _label_tab(self, editor: CodeEditor) -> None:
-        index = self.tabs.indexOf(editor.parentWidget())
+        view = editor.parentWidget()
+        side = self._side_of(view)
+        index = side.indexOf(view)
         modified = editor.document().isModified()
-        self.tabs.setTabText(index, editor.title + (MODIFIED_MARK if modified else ""))
-        self.tabs.setTabToolTip(index, str(editor.path or ""))
+        side.setTabText(index, editor.title + (MODIFIED_MARK if modified else ""))
+        side.setTabToolTip(index, str(editor.path or ""))
         # Saving under a new name can give a file a preview, or take it away.
-        self._update_view_picker()
+        side.update_view_picker()
+
+    def _show(self, view: FileView, focus: bool = True) -> None:
+        """Bring a file's tab to the front, and make its side the one in use."""
+        # Keyboard focus follows from one file to the next even when not
+        # asked to, as it does between the tabs of one side. Left behind on
+        # the other side, it would have typing go to a file that is not the
+        # current one.
+        focus = focus or self.tabs.isAncestorOf(self.focusWidget())
+        side = self._side_of(view)
+        side.setCurrentWidget(view)
+        self.tabs = side
+        if focus:
+            self._focus_file()
+
+    # The two sides
+
+    def sides(self) -> list[FileTabs]:
+        """The two sets of tabs, from left to right. One with no tabs is hidden."""
+        return [self._splitter.widget(index) for index in range(self._splitter.count())]
+
+    def move_tab_to_other_side(self) -> None:
+        """Move the current file across, so that it shows beside the others.
+
+        The first move splits the window in two. Moving the last tab off a
+        side leaves the other side the whole window again.
+        """
+        view = self.current_view()
+        here, there = self.tabs, self._other_side()
+        if view is None or (here.count() == 1 and not there.count()):
+            self._report("Open two files to see them side by side")
+            return
+        here.removeTab(here.indexOf(view))
+        there.addTab(view, "")
+        self._label_tab(view.editor)
+        self._show(view)
+
+    def focus_other_side(self) -> None:
+        """Move keyboard focus to the file showing on the other side."""
+        if self._other_side().count():
+            self._use_side(self._other_side())
+
+    def _new_side(self) -> FileTabs:
+        side = FileTabs()
+        side.hide()
+        side.currentChanged.connect(self._arrange_sides)
+        side.tabCloseRequested.connect(lambda index: self.close_tab(side.widget(index)))
+        side.tabBarClicked.connect(lambda _index: self._use_side(side))
+        side.view_picker.activated.connect(
+            lambda choice: self._pick_view(side, choice == 1)
+        )
+        return side
+
+    def _other_side(self) -> FileTabs:
+        return next(side for side in self.sides() if side is not self.tabs)
+
+    def _side_of(self, view: FileView) -> FileTabs:
+        return next(side for side in self.sides() if side.indexOf(view) >= 0)
+
+    def _side_at(self, position: QPoint) -> FileTabs | None:
+        """The side that a point in the window is over, if it is over one."""
+        widget = self.childAt(position)
+        if widget is None:
+            return None
+        over = (side for side in self.sides() if side.isAncestorOf(widget))
+        return widget if isinstance(widget, FileTabs) else next(over, None)
+
+    def _use_side(self, side: FileTabs) -> None:
+        """Make a side the one in use, with keyboard focus in its file."""
+        if side is not self.tabs:
+            self.tabs = side
+            self._focus_file()
+
+    def _focus_moved(self, _old: QWidget | None, new: QWidget | None) -> None:
+        """Take the side that keyboard focus has moved into as the one in use."""
+        if new is None:
+            return
+        for side in self.sides():
+            if side.isAncestorOf(new):
+                self.tabs = side
+
+    def _arrange_sides(self) -> None:
+        """Show each side only while it has tabs, and the placeholder when
+        neither has."""
+        sides = self.sides()
+        with_tabs = [side for side in sides if side.count()]
+        if with_tabs and self.tabs not in with_tabs:
+            self.tabs = with_tabs[0]
+        if with_tabs and with_tabs[0] is not sides[0]:
+            self._splitter.insertWidget(0, with_tabs[0])
+        newly_split = len(with_tabs) == 2 and any(side.isHidden() for side in sides)
+        for side in sides:
+            side.setVisible(side in with_tabs)
+        if newly_split:
+            # Whatever width each had when last shown, they start out equal.
+            self._splitter.setSizes([1, 1])
+        self._stack.setCurrentWidget(self._splitter if with_tabs else self._placeholder)
 
     # Previews
 
@@ -485,7 +606,7 @@ class MainWindow(QMainWindow):
             return
         view.set_previewing(previewing)
         view.currentWidget().setFocus()
-        self._update_view_picker()
+        self.tabs.update_view_picker()
 
     def toggle_preview(self) -> None:
         view = self.current_view()
@@ -494,13 +615,10 @@ class MainWindow(QMainWindow):
             return
         self.set_previewing(not view.previewing)
 
-    def _update_view_picker(self) -> None:
-        """Make the picker match the current file."""
-        view = self.current_view()
-        if view is not None and view.previewing and not view.can_preview:
-            view.set_previewing(False)
-        self.view_picker.setVisible(view is not None and view.can_preview)
-        self.view_picker.setCurrentIndex(1 if view and view.previewing else 0)
+    def _pick_view(self, side: FileTabs, previewing: bool) -> None:
+        """Do as the picker on one of the sides was just told."""
+        self.tabs = side
+        self.set_previewing(previewing)
 
     def _in_raw(self, action: Callable[[], object]) -> Callable[[], None]:
         """A command that works on the text, so leaves any preview first."""
@@ -557,6 +675,40 @@ class MainWindow(QMainWindow):
 
     def _report(self, text: str) -> None:
         self.statusBar().showMessage(text, STATUS_MESSAGE_MS)
+
+    # Dropping files and folders on the window
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:
+        if dropped_paths(event.mimeData()):
+            self._accept_drop(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:
+        """Open what was dropped: each file in a tab, and a folder as the
+        folder the window shows. A file dropped on one of the sides opens
+        there."""
+        paths = dropped_paths(event.mimeData())
+        folders = [path for path in paths if path.is_dir()]
+        side = self._side_at(event.position().toPoint())
+        if folders:
+            self.open_folder(folders[0])
+        for path in paths:
+            if path not in folders:
+                self.open_file(path, side=side)
+        if len(folders) > 1:
+            self._report(
+                f"Opened {folders[0].name} only: one folder can be open at a time"
+            )
+        self._accept_drop(event)
+        # Whatever the files were dragged from is still the app in front.
+        self.raise_()
+        self.activateWindow()
+
+    @staticmethod
+    def _accept_drop(event: QDropEvent) -> None:
+        # Opening a file leaves it where it is, which is what a copy tells
+        # the app it was dragged from. A move would tell it the file is gone.
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
 
     def _update_title(self) -> None:
         title = "Pyde"
