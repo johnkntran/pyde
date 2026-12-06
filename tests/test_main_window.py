@@ -563,6 +563,90 @@ def test_find_follows_the_current_tab(window, file, tmp_path):
     assert first.textCursor().selectedText() == "ell"
 
 
+# Selection commands
+
+
+@pytest.fixture
+def lines(tmp_path):
+    path = tmp_path / "lines.txt"
+    path.write_text("word\nmore\nword\n")
+    return path
+
+
+def test_the_selection_keys_work_in_the_file_being_typed_in(window, lines, wait_until):
+    editor = window.open_file(lines)
+    show(window, wait_until)
+    wait_until(editor.hasFocus)
+
+    press(editor, "alt+down")
+    assert editor.toPlainText() == "more\nword\nword\n"
+    press(editor, "alt+up")
+    assert editor.toPlainText() == "word\nmore\nword\n"
+
+    press(editor, "cmd+d")
+    press(editor, "cmd+d")
+    assert [cursor.selectedText() for cursor in editor.cursors()] == ["word", "word"]
+
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    press(editor, "cmd+alt+up")
+    press(editor, "cmd+alt+up")
+    press(editor, "cmd+alt+down")
+    assert sorted(cursor.blockNumber() for cursor in editor.cursors()) == [0, 1, 2, 3]
+
+    QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    press(editor, window.commands["selection.addCursorsToLineEnds"].default_key)
+    QTest.keyClicks(editor, ";")
+    # The selection only reaches the start of the empty last line.
+    assert editor.toPlainText() == "word;\nmore;\nword;\n"
+
+
+def test_the_selection_keys_are_typed_as_usual_outside_a_file(
+    window, lines, wait_until
+):
+    editor = window.open_file(lines)
+    show(window, wait_until)
+    run(window, "edit.find")
+    field = window.find_bar.find_field
+    wait_until(field.hasFocus)
+    ran = []
+    keys = []
+    for command in window.commands:
+        if command.id.startswith("selection."):
+            command.action.triggered.connect(
+                lambda _checked=False, command=command: ran.append(command.id)
+            )
+            keys.append(command.default_key)
+    assert len(keys) == 6
+
+    for key in keys:
+        press(field, key)
+
+    assert ran == []
+    assert editor.toPlainText() == "word\nmore\nword\n"
+    # Nor does the terminal give them up, as it does the window's shortcuts:
+    # there, on Windows, the key for the next occurrence ends a shell's input.
+    assert not window.terminal_view._is_shortcut(to_key_sequence("cmd+d")[0])
+    assert window.terminal_view._is_shortcut(to_key_sequence("cmd+f")[0])
+
+
+def test_a_selection_command_run_from_the_menu_bar_needs_a_file_in_focus(
+    window, lines, wait_until
+):
+    # Chosen from the menu, a command runs whatever has keyboard focus, even
+    # the find bar.
+    editor = window.open_file(lines)
+    show(window, wait_until)
+    run(window, "edit.find")
+    wait_until(window.find_bar.find_field.hasFocus)
+
+    run(window, "selection.moveLineDown")
+    assert editor.toPlainText() == "word\nmore\nword\n"
+
+    editor.setFocus()
+    run(window, "selection.moveLineDown")
+    assert editor.toPlainText() == "more\nword\nword\n"
+
+
 # Go to File
 
 

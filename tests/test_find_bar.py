@@ -145,3 +145,16 @@ def test_the_bar_stays_hidden_when_no_file_is_open(qapp):
 
     assert bar.isHidden()
     assert not bar.find_next()
+
+
+def test_what_is_found_is_the_one_thing_selected(harness):
+    editor = harness.editor
+    editor.select_next_occurrence()
+    editor.select_next_occurrence()
+    assert len(editor.cursors()) == 2
+
+    harness.search("dog")
+    harness.bar.find_next()
+
+    assert len(editor.cursors()) == 1
+    assert harness.selection() == (8, "dog")

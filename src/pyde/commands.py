@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QWidget
 
@@ -23,16 +24,28 @@ class CommandRegistry:
         self._commands: dict[str, Command] = {}
 
     def register(
-        self, command_id: str, title: str, callback: Callable[[], object], key: str = ""
+        self,
+        command_id: str,
+        title: str,
+        callback: Callable[[], object],
+        key: str = "",
+        scope: QWidget | None = None,
     ) -> QAction:
-        """Add a command and return its action, e.g. to put it in a menu."""
+        """Add a command and return its action, e.g. to put it in a menu.
+
+        Its key works anywhere in the window, unless `scope` is a widget: then
+        it is the command's only while keyboard focus is inside that widget,
+        and anywhere else it goes to whatever has focus, like any other key.
+        """
         if command_id in self._commands:
             raise ValueError(f"command {command_id!r} is already registered")
         action = QAction(title, self._window)
         action.triggered.connect(lambda _checked=False: callback())
-        # Attached to the window so that the shortcut works even when the
+        if scope is not None:
+            action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        # Attached to a widget so that the shortcut works even when the
         # command appears in no menu.
-        self._window.addAction(action)
+        (scope or self._window).addAction(action)
         self._commands[command_id] = Command(command_id, action, key)
         return action
 

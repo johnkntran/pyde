@@ -27,8 +27,12 @@ time: choose More info, then Run anyway.
 What differs from macOS:
 
 - The terminal runs PowerShell, or the Command Prompt if there is none.
-- A shortcut written with `cmd` uses the Control key, so `cmd+p` is ctrl+p.
-  In the terminal those shortcuts go to Pyde, not to the shell.
+- A shortcut written with `cmd` uses the Control key, so `cmd+p` is ctrl+p,
+  and one written with `option` uses Alt. In the terminal those shortcuts go
+  to Pyde, not to the shell. The keys for multiple cursors and for moving
+  lines are the exception, as they work only in a file: ctrl+d still ends a
+  shell's input.
+- **Add Cursors to Line Ends** is `alt+shift+i`.
 - Settings are kept in `%APPDATA%\Pyde`.
 - Dev containers are untested.
 
@@ -104,6 +108,42 @@ Pyde has open, as **Open Folder…** would make it.
   that side. Dropped anywhere else, it opens on the side in use.
 - Only one folder can be open, so of several dropped together the first is
   the one opened.
+
+## Multiple cursors
+
+To type in several places at once, give the file more cursors. What you type
+goes in at every one of them, and the keys that move, select, and delete work
+at them all. The commands are in the **Selection** menu.
+
+- Hold `option` and click to add a cursor where you click, or drag to add a
+  selection.
+- Press `cmd+option+down` or `cmd+option+up` (**Add Cursor Below**, **Add
+  Cursor Above**) to add a cursor on the next line down or up, as far along
+  it. Press again to carry on down or up the file.
+- Press `cmd+d` (**Select Next Occurrence**) to select the word at the cursor,
+  and again to select the next place the same text appears as well. After the
+  last, it carries on from the top of the file. Then type to change them all.
+  Capitals have to match, and a whole word is found only as a whole word:
+  `id` is not found inside `width`. Select part of a word to find that text
+  wherever it appears.
+- Select some lines and press `option+shift+d` (**Add Cursors to Line Ends**)
+  to swap the selection for a cursor at the end of each line.
+- Press Escape, or click, to go back to one cursor: the one that blinks, which
+  is the last you added.
+- Copy takes what every cursor has selected, a line for each. Pasting as many
+  lines as there are cursors gives each cursor its own; anything else is
+  pasted whole at each.
+- Each key press is one step to undo, at all the cursors together.
+
+## Moving and cutting lines
+
+- Press `option+up` or `option+down` (**Move Line Up**, **Move Line Down**, in
+  the Selection menu) to move the line the cursor is on. With a selection,
+  every line it touches moves, and with several cursors, the lines of each.
+- Press `cmd+x` with nothing selected to cut the whole line. With a selection
+  it cuts the selection, as usual.
+
+The keys in these two sections work only while you are typing in a file.
 
 ## Dev containers
 
@@ -183,7 +223,8 @@ to keys, and changes apply as soon as you save it:
 - If something in the file is wrong, the status bar at the bottom of the
   window says what.
 - Only Pyde's own commands can be rebound. The standard text-editing keys,
-  such as copy, paste, undo, and cursor movement, are fixed.
+  such as copy, paste, undo, and cursor movement, are fixed, and so is
+  `option` with a click.
 
 ## Develop
 

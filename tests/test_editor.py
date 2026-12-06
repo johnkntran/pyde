@@ -1,11 +1,17 @@
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QTextCursor
+from PySide6.QtGui import QGuiApplication, QInputMethodEvent, QPalette, QTextCursor
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from pyde.editor import CodeEditor
 
 KEEP_ANCHOR = QTextCursor.MoveMode.KeepAnchor
+NO_MODIFIER = Qt.KeyboardModifier.NoModifier
+# The Command key on a Mac.
+CONTROL = Qt.KeyboardModifier.ControlModifier
+SHIFT = Qt.KeyboardModifier.ShiftModifier
+ALT = Qt.KeyboardModifier.AltModifier
 
 
 @pytest.fixture
@@ -24,8 +30,40 @@ def put_cursor(editor, position, anchor=None):
     editor.setTextCursor(cursor)
 
 
-def press(editor, key, modifier=Qt.KeyboardModifier.NoModifier):
+def press(editor, key, modifier=NO_MODIFIER):
     QTest.keyClick(editor, key, modifier)
+
+
+def cursors(editor):
+    """Where each cursor is, from the top of the file down: its position, or
+    with a selection, where that runs from and to."""
+    return [
+        (cursor.anchor(), cursor.position())
+        if cursor.hasSelection()
+        else cursor.position()
+        for cursor in sorted(editor.cursors(), key=QTextCursor.selectionStart)
+    ]
+
+
+def place_cursors(editor, *positions):
+    """Put a cursor at each position. The last is the one Qt knows of."""
+    first, *rest = positions
+    editor.clear_extra_cursors()
+    put_cursor(editor, first)
+    for position in rest:
+        click(editor, position, ALT)
+
+
+def click(editor, position, modifier=NO_MODIFIER):
+    """Click where a position in the text is drawn."""
+    cursor = QTextCursor(editor.document())
+    cursor.setPosition(position)
+    spot = editor.cursorRect(cursor).center()
+    QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton, modifier, spot)
+
+
+def clipboard():
+    return QGuiApplication.clipboard().text()
 
 
 def test_a_new_editor_is_untitled_and_unmodified(editor):
@@ -267,3 +305,660 @@ def test_select_scrolls_to_the_line(editor, wait_until):
     height = editor.viewport().height()
     assert abs(editor.cursorRect().center().y() - height / 2) < height / 4
     assert editor.textCursor().blockNumber() == 399
+
+
+# Editing keys
+
+
+def test_a_read_only_file_is_not_changed_by_the_editing_keys(editor):
+    editor.setPlainText("one\ntwo")
+    editor.setReadOnly(True)
+    put_cursor(editor, 1)
+
+    press(editor, Qt.Key.Key_Return)
+    press(editor, Qt.Key.Key_Tab)
+    press(editor, Qt.Key.Key_X, CONTROL)
+    editor.move_lines_down()
+
+    assert editor.toPlainText() == "one\ntwo"
+
+
+# Moving lines
+
+
+def test_a_line_moves_up_and_down_with_its_cursor(editor):
+    editor.setPlainText("one\ntwo\nthree")
+    put_cursor(editor, len("one\ntw"))
+
+    editor.move_lines_up()
+    assert editor.toPlainText() == "two\none\nthree"
+    assert cursors(editor) == [len("tw")]
+
+    editor.move_lines_down()
+    editor.move_lines_down()
+    assert editor.toPlainText() == "one\nthree\ntwo"
+    assert cursors(editor) == [len("one\nthree\ntw")]
+
+
+def test_a_line_at_the_edge_of_the_file_stays_there(editor):
+    editor.setPlainText("one\ntwo")
+
+    put_cursor(editor, 0)
+    editor.move_lines_up()
+    put_cursor(editor, len("one\ntwo"))
+    editor.move_lines_down()
+
+    assert editor.toPlainText() == "one\ntwo"
+    assert not editor.document().isUndoAvailable()
+
+
+def test_every_line_a_selection_touches_moves_and_stays_selected(editor):
+    editor.setPlainText("one\ntwo\nthree\nfour")
+    put_cursor(editor, len("one\ntwo\nth"), anchor=len("one\nt"))
+
+    editor.move_lines_up()
+    assert editor.toPlainText() == "two\nthree\none\nfour"
+    assert editor.textCursor().selectedText() == "wo\u2029th"
+
+    editor.move_lines_down()
+    editor.move_lines_down()
+    assert editor.toPlainText() == "one\nfour\ntwo\nthree"
+    assert editor.textCursor().selectedText() == "wo\u2029th"
+
+
+def test_a_selection_of_whole_lines_moves_only_those_lines(editor):
+    # Selected the way shift and the down arrow do it, the selection ends at
+    # the start of the line after.
+    editor.setPlainText("one\ntwo\nthree\nfour")
+    put_cursor(editor, len("one\ntwo\n"), anchor=0)
+
+    editor.move_lines_down()
+
+    assert editor.toPlainText() == "three\none\ntwo\nfour"
+    assert editor.textCursor().selectedText() == "one\u2029two\u2029"
+
+    editor.move_lines_down()
+    assert editor.toPlainText() == "three\nfour\none\ntwo"
+
+
+def test_moving_a_line_is_one_undo_step_that_puts_the_cursor_back(editor):
+    editor.setPlainText("one\ntwo\nthree")
+    for position in (len("one\n"), len("one\ntwo")):
+        put_cursor(editor, position)
+
+        editor.move_lines_down()
+        assert editor.toPlainText() == "one\nthree\ntwo"
+        editor.undo()
+
+        assert editor.toPlainText() == "one\ntwo\nthree"
+        assert cursors(editor) == [position]
+        assert not editor.document().isUndoAvailable()
+
+        editor.move_lines_up()
+        assert editor.toPlainText() == "two\none\nthree"
+        editor.undo()
+
+        assert editor.toPlainText() == "one\ntwo\nthree"
+        assert cursors(editor) == [position]
+
+
+def test_lines_with_cursors_move_together_or_apart(editor):
+    editor.setPlainText("a\nb\nc\nd\ne\nf")
+    # Two lines next to each other, and one on its own.
+    place_cursors(editor, len("a\n"), len("a\nb\n"), len("a\nb\nc\nd\ne"))
+
+    editor.move_lines_up()
+    assert editor.toPlainText() == "b\nc\na\ne\nd\nf"
+    assert cursors(editor) == [0, len("b\n"), len("b\nc\na\ne")]
+
+    # The lines at the top have nowhere to go, and the other still moves.
+    editor.move_lines_up()
+    assert editor.toPlainText() == "b\nc\ne\na\nd\nf"
+    assert cursors(editor) == [0, len("b\n"), len("b\nc\ne")]
+
+    editor.undo()
+    editor.undo()
+    assert editor.toPlainText() == "a\nb\nc\nd\ne\nf"
+
+
+# Cutting a line
+
+
+def test_cut_with_nothing_selected_cuts_the_line(editor):
+    editor.setPlainText("one\ntwo words\nthree")
+    put_cursor(editor, len("one\ntwo w"))
+
+    press(editor, Qt.Key.Key_X, CONTROL)
+
+    assert editor.toPlainText() == "one\nthree"
+    assert clipboard() == "two words\n"
+    # The cursor is as far along the line that took its place.
+    assert cursors(editor) == [len("one\nthree")]
+
+    editor.undo()
+    assert editor.toPlainText() == "one\ntwo words\nthree"
+    assert cursors(editor) == [len("one\ntwo w")]
+
+
+def test_cutting_the_last_line_leaves_no_empty_line_behind(editor):
+    editor.setPlainText("one\ntwo")
+    put_cursor(editor, len("one\nt"))
+
+    press(editor, Qt.Key.Key_X, CONTROL)
+    assert editor.toPlainText() == "one"
+    assert clipboard() == "two\n"
+    assert cursors(editor) == [1]
+
+    press(editor, Qt.Key.Key_X, CONTROL)
+    assert editor.toPlainText() == ""
+    assert clipboard() == "one\n"
+
+
+def test_cut_with_a_selection_cuts_only_the_selection(editor):
+    editor.setPlainText("one two")
+    put_cursor(editor, len("one"), anchor=0)
+
+    press(editor, Qt.Key.Key_X, CONTROL)
+
+    assert editor.toPlainText() == " two"
+    assert clipboard() == "one"
+
+
+def test_cut_at_several_cursors_cuts_each_of_their_lines(editor):
+    editor.setPlainText("a\nb\nc\nd")
+    place_cursors(editor, 0, len("a\nb\n"))
+
+    press(editor, Qt.Key.Key_X, CONTROL)
+
+    assert editor.toPlainText() == "b\nd"
+    assert clipboard() == "a\nc\n"
+    assert cursors(editor) == [0, len("b\n")]
+
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert editor.toPlainText() == "a\nb\nc\nd"
+    assert len(cursors(editor)) == 2
+
+    press(editor, Qt.Key.Key_Z, CONTROL | SHIFT)
+    assert editor.toPlainText() == "b\nd"
+    assert cursors(editor) == [0, len("b\n")]
+
+
+# Multiple cursors
+
+
+def test_alt_click_adds_a_cursor_and_a_plain_click_leaves_only_one(editor):
+    editor.setPlainText("one\ntwo\nthree")
+    put_cursor(editor, 1)
+
+    click(editor, len("one\ntw"), ALT)
+    click(editor, len("one\ntwo\nthr"), ALT)
+    assert cursors(editor) == [1, len("one\ntw"), len("one\ntwo\nthr")]
+    # The latest is the one that blinks.
+    assert editor.textCursor().position() == len("one\ntwo\nthr")
+
+    click(editor, len("one\nt"))
+    assert cursors(editor) == [len("one\nt")]
+
+
+def test_what_is_typed_goes_in_at_every_cursor(editor):
+    editor.setPlainText("one\ntwo\nthree")
+    place_cursors(editor, 0, len("one\n"), len("one\ntwo\n"))
+
+    QTest.keyClicks(editor, "x.")
+    assert editor.toPlainText() == "x.one\nx.two\nx.three"
+    assert cursors(editor) == [2, len("x.one\nx."), len("x.one\nx.two\nx.")]
+
+    press(editor, Qt.Key.Key_Backspace)
+    press(editor, Qt.Key.Key_Delete)
+    assert editor.toPlainText() == "xne\nxwo\nxhree"
+
+
+def test_the_keys_that_move_and_select_do_so_at_every_cursor(editor):
+    editor.setPlainText("one\ntwo")
+    place_cursors(editor, 0, len("one\n"))
+
+    press(editor, Qt.Key.Key_Right)
+    press(editor, Qt.Key.Key_Right, SHIFT)
+    assert cursors(editor) == [(1, 2), (len("one\nt"), len("one\ntw"))]
+
+    QTest.keyClicks(editor, "-")
+    assert editor.toPlainText() == "o-e\nt-o"
+
+
+def test_return_and_tab_keep_to_the_indentation_at_every_cursor(editor):
+    editor.setPlainText("  one\n    two")
+    place_cursors(editor, len("  one"), len("  one\n    two"))
+
+    press(editor, Qt.Key.Key_Return)
+    QTest.keyClicks(editor, "x")
+    press(editor, Qt.Key.Key_Tab)
+
+    assert editor.toPlainText() == "  one\n  x \n    two\n    x   "
+
+
+def test_tab_indents_a_line_once_however_many_cursors_select_in_it(editor):
+    editor.setPlainText("one two\nthree\nfour")
+    place_cursors(editor, 0, len("one "), len("one two\nth"))
+    press(editor, Qt.Key.Key_Right, SHIFT)
+
+    press(editor, Qt.Key.Key_Tab)
+    assert editor.toPlainText() == "    one two\n    three\nfour"
+
+    press(editor, Qt.Key.Key_Backtab, SHIFT)
+    assert editor.toPlainText() == "one two\nthree\nfour"
+
+
+def test_a_key_at_several_cursors_is_one_undo_step_that_keeps_them(editor):
+    editor.setPlainText("one\ntwo\nthree")
+    place_cursors(editor, 3, len("one\ntwo"), len("one\ntwo\nthree"))
+
+    QTest.keyClicks(editor, "s")
+    press(editor, Qt.Key.Key_Backspace)
+    press(editor, Qt.Key.Key_Backspace)
+    assert editor.toPlainText() == "on\ntw\nthre"
+
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert editor.toPlainText() == "one\ntwo\nthree"
+    assert cursors(editor) == [3, len("one\ntwo"), len("one\ntwo\nthree")]
+    assert editor.textCursor().position() == len("one\ntwo\nthree")
+
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert editor.toPlainText() == "ones\ntwos\nthrees"
+
+    press(editor, Qt.Key.Key_Z, CONTROL | SHIFT)
+    assert editor.toPlainText() == "one\ntwo\nthree"
+    assert cursors(editor) == [3, len("one\ntwo"), len("one\ntwo\nthree")]
+
+
+def test_undoing_a_change_made_elsewhere_leaves_the_cursors_and_the_view(
+    editor, wait_until
+):
+    lines = [f"line {number}" for number in range(1, 501)]
+    editor.setPlainText("\n".join(lines))
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    put_cursor(editor, editor.document().findBlockByNumber(400).position())
+    QTest.keyClicks(editor, "x")
+    scroll_bar = editor.verticalScrollBar()
+    scroll_bar.setValue(0)
+    place_cursors(editor, len("line 1\nline 2\n"), len("line 1\nline 2\nline 3\n"))
+
+    press(editor, Qt.Key.Key_Z, CONTROL)
+
+    assert editor.toPlainText() == "\n".join(lines)
+    assert cursors(editor) == [
+        len("line 1\nline 2\n"),
+        len("line 1\nline 2\nline 3\n"),
+    ]
+    assert scroll_bar.value() == 0
+
+
+def test_undo_from_the_menu_keeps_the_cursors_too(editor):
+    editor.setPlainText("one\ntwo")
+    place_cursors(editor, 3, len("one\ntwo"))
+    QTest.keyClicks(editor, "s")
+
+    editor.undo()
+
+    assert editor.toPlainText() == "one\ntwo"
+    assert cursors(editor) == [3, len("one\ntwo")]
+
+
+def test_cursors_that_meet_become_one(editor):
+    editor.setPlainText("abc")
+    place_cursors(editor, 1, 2)
+
+    press(editor, Qt.Key.Key_Left)
+    assert cursors(editor) == [0, 1]
+
+    press(editor, Qt.Key.Key_Left)
+    assert cursors(editor) == [0]
+
+    QTest.keyClicks(editor, "x")
+    assert editor.toPlainText() == "xabc"
+
+
+def test_selections_that_overlap_become_one(editor):
+    editor.setPlainText("abcdef")
+    place_cursors(editor, 1, 2)
+
+    for _ in range(2):
+        press(editor, Qt.Key.Key_Right, SHIFT)
+    assert cursors(editor) == [(1, 4)]
+
+    # Ones that only touch stay apart.
+    place_cursors(editor, 1, 2)
+    press(editor, Qt.Key.Key_Right, SHIFT)
+    assert cursors(editor) == [(1, 2), (2, 3)]
+
+
+def test_escape_leaves_the_latest_cursor(editor):
+    editor.setPlainText("one\ntwo\nthree")
+    place_cursors(editor, 0, len("one\n"), len("one\ntwo\n"))
+
+    press(editor, Qt.Key.Key_Escape)
+
+    assert cursors(editor) == [len("one\ntwo\n")]
+    QTest.keyClicks(editor, "x")
+    assert editor.toPlainText() == "one\ntwo\nxthree"
+
+
+def test_select_all_leaves_one_cursor(editor):
+    editor.setPlainText("one\ntwo\nthree")
+    place_cursors(editor, 0, len("one\n"))
+
+    press(editor, Qt.Key.Key_A, CONTROL)
+
+    assert cursors(editor) == [(0, len("one\ntwo\nthree"))]
+
+
+def test_the_page_keys_move_every_cursor_and_the_view_by_a_page(editor, wait_until):
+    editor.setPlainText("\n".join(["line"] * 500))
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    place_cursors(editor, 0, len("line\n"))
+
+    press(editor, Qt.Key.Key_PageDown)
+
+    # Both are a page further down, still a line apart, and so is the view.
+    first, second = sorted(cursor.blockNumber() for cursor in editor.cursors())
+    assert first > 5
+    assert second == first + 1
+    assert 5 < editor.verticalScrollBar().value() <= first
+
+
+def test_showing_a_place_in_the_file_leaves_one_cursor(editor, tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_text("one\ntwo\nthree")
+    editor.load(path)
+
+    place_cursors(editor, 0, len("one\n"))
+    editor.select(3, 0, 5)
+    assert cursors(editor) == [(len("one\ntwo\n"), len("one\ntwo\nthree"))]
+
+    place_cursors(editor, 0, len("one\n"))
+    editor.load(path)
+    assert cursors(editor) == [0]
+
+
+def test_every_cursor_is_drawn(editor):
+    editor.setPlainText("one\ntwo")
+    editor.resize(300, 200)
+    # At the end of a line, where no letter is drawn. Qt draws its own cursor
+    # only in a widget with keyboard focus, which this one has not.
+    put_cursor(editor, len("one"))
+    first = editor.textCursor()
+
+    def color_at_the_first_cursor():
+        image = editor.viewport().grab().toImage()
+        return image.pixelColor(editor.cursorRect(first).center())
+
+    palette = editor.palette()
+    assert color_at_the_first_cursor() == palette.color(QPalette.ColorRole.Base)
+
+    # The new cursor is now Qt's own, and the first is an extra one.
+    editor.add_cursor_below()
+    assert color_at_the_first_cursor() == palette.color(QPalette.ColorRole.Text)
+
+    press(editor, Qt.Key.Key_Escape)
+    assert color_at_the_first_cursor() == palette.color(QPalette.ColorRole.Base)
+
+
+def test_the_view_stays_put_while_typing_at_cursors_far_apart(editor, wait_until):
+    lines = [f"line {number}" for number in range(1, 501)]
+    lines[5] = lines[400] = "needle"
+    editor.setPlainText("\n".join(lines))
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    # A cursor far down the file, and the latest near the top, in view with
+    # the file scrolled to its start.
+    put_cursor(editor, editor.document().findBlockByNumber(400).position())
+    editor.select_next_occurrence()
+    editor.select_next_occurrence()
+    assert editor.textCursor().blockNumber() == 5
+    scroll_bar = editor.verticalScrollBar()
+    scroll_bar.setValue(0)
+
+    QTest.keyClicks(editor, "found")
+    assert scroll_bar.value() == 0
+    assert editor.toPlainText().count("found") == 2
+
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert scroll_bar.value() == 0
+    assert editor.toPlainText().count("foun") == 2
+
+
+def test_a_key_that_does_nothing_leaves_the_view_where_it_is(editor, wait_until):
+    editor.setPlainText("\n".join(["line"] * 500))
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    place_cursors(editor, 0, len("line\n"))
+    # Scrolled away from the cursors, to add another further down.
+    scroll_bar = editor.verticalScrollBar()
+    scroll_bar.setValue(300)
+
+    press(editor, Qt.Key.Key_Alt, ALT)
+    assert scroll_bar.value() == 300
+
+    click(editor, editor.document().findBlockByNumber(305).position(), ALT)
+    assert sorted(cursor.blockNumber() for cursor in editor.cursors()) == [0, 1, 305]
+    assert scroll_bar.value() == 300
+
+
+def test_text_composed_from_several_keys_goes_in_at_every_cursor(editor):
+    editor.setPlainText("caf\ncaf")
+    place_cursors(editor, 3, len("caf\ncaf"))
+    composed = QInputMethodEvent()
+    composed.setCommitString("é")
+
+    QApplication.sendEvent(editor, composed)
+
+    assert editor.toPlainText() == "café\ncafé"
+    editor.undo()
+    assert editor.toPlainText() == "caf\ncaf"
+
+
+# Adding cursors above and below
+
+
+def test_a_cursor_is_added_on_the_line_below_or_above(editor):
+    # The lines are alike, so that a cursor is as many letters along each
+    # whatever the widths of the letters.
+    editor.setPlainText("word\nword\nword\nword")
+    put_cursor(editor, len("word\nwo"))
+
+    editor.add_cursor_below()
+    editor.add_cursor_below()
+    assert cursors(editor) == [
+        len("word\nwo"),
+        len("word\nword\nwo"),
+        len("word\nword\nword\nwo"),
+    ]
+    # The newest is the one kept in view.
+    assert editor.textCursor().blockNumber() == 3
+
+    editor.add_cursor_above()
+    assert len(cursors(editor)) == 4
+    assert editor.textCursor().position() == len("wo")
+
+
+def test_no_cursor_is_added_past_the_edge_of_the_file(editor):
+    editor.setPlainText("word\nword")
+    put_cursor(editor, 1)
+
+    editor.add_cursor_above()
+    assert cursors(editor) == [1]
+
+    editor.add_cursor_below()
+    editor.add_cursor_below()
+    assert cursors(editor) == [1, len("word\nw")]
+
+
+def test_added_cursors_keep_their_place_along_the_line_past_a_short_one(editor):
+    editor.setPlainText("a long line\n\na long line")
+    put_cursor(editor, len("a long"))
+
+    editor.add_cursor_below()
+    editor.add_cursor_below()
+
+    assert cursors(editor) == [
+        len("a long"),
+        len("a long line\n"),
+        len("a long line\n\na long"),
+    ]
+
+
+# Selecting the next occurrence
+
+
+def test_select_next_occurrence_starts_with_the_word_at_the_cursor(editor):
+    editor.setPlainText("first second")
+    put_cursor(editor, len("first sec"))
+
+    editor.select_next_occurrence()
+    assert editor.textCursor().selectedText() == "second"
+
+    # At the end of a word counts as at it. Between words there is nothing
+    # to select.
+    put_cursor(editor, len("first"))
+    editor.select_next_occurrence()
+    assert editor.textCursor().selectedText() == "first"
+
+    editor.setPlainText("one  two")
+    put_cursor(editor, len("one "))
+    editor.select_next_occurrence()
+    assert cursors(editor) == [len("one ")]
+
+
+def test_each_further_press_selects_the_next_occurrence_and_goes_round(editor):
+    editor.setPlainText("cat dog cat bird cat")
+    put_cursor(editor, len("cat dog c"))
+
+    editor.select_next_occurrence()
+    assert cursors(editor) == [(8, 11)]
+
+    editor.select_next_occurrence()
+    assert cursors(editor) == [(8, 11), (17, 20)]
+    assert editor.textCursor().selectionStart() == 17
+
+    # From the last one it carries on from the top of the file.
+    editor.select_next_occurrence()
+    assert cursors(editor) == [(0, 3), (8, 11), (17, 20)]
+
+    # With every occurrence selected, there is nothing to add.
+    editor.select_next_occurrence()
+    assert cursors(editor) == [(0, 3), (8, 11), (17, 20)]
+
+    QTest.keyClicks(editor, "ox")
+    assert editor.toPlainText() == "ox dog ox bird ox"
+
+
+def test_a_whole_word_is_matched_only_as_a_whole_word_in_the_same_case(editor):
+    editor.setPlainText("id width id_x ID id")
+    put_cursor(editor, 0)
+
+    for _ in range(4):
+        editor.select_next_occurrence()
+
+    assert cursors(editor) == [(0, 2), (17, 19)]
+
+
+def test_part_of_a_word_is_matched_wherever_it_appears(editor):
+    editor.setPlainText("width wide wind")
+    put_cursor(editor, 2, anchor=0)
+
+    editor.select_next_occurrence()
+    editor.select_next_occurrence()
+
+    assert cursors(editor) == [(0, 2), (6, 8), (11, 13)]
+
+
+def test_select_next_occurrence_selects_the_word_at_every_bare_cursor(editor):
+    editor.setPlainText("one two")
+    place_cursors(editor, 1, len("one t"))
+
+    editor.select_next_occurrence()
+
+    assert cursors(editor) == [(0, 3), (4, 7)]
+
+
+# Cursors at line ends
+
+
+def test_a_selection_becomes_a_cursor_at_the_end_of_each_of_its_lines(editor):
+    editor.setPlainText("one\ntwo\nthree\nfour")
+    put_cursor(editor, len("one\ntwo\nth"), anchor=1)
+
+    editor.add_cursors_to_line_ends()
+
+    assert cursors(editor) == [3, len("one\ntwo"), len("one\ntwo\nthree")]
+    # The one kept in view is on the line the cursor was on.
+    assert editor.textCursor().blockNumber() == 2
+    QTest.keyClicks(editor, ";")
+    assert editor.toPlainText() == "one;\ntwo;\nthree;\nfour"
+
+
+def test_a_line_the_selection_only_reaches_the_start_of_gets_no_cursor(editor):
+    editor.setPlainText("one\ntwo\nthree")
+    put_cursor(editor, len("one\ntwo\n"), anchor=0)
+
+    editor.add_cursors_to_line_ends()
+
+    assert cursors(editor) == [3, len("one\ntwo")]
+    assert editor.textCursor().blockNumber() == 1
+
+
+def test_without_a_selection_the_cursor_stays_where_it_is(editor):
+    editor.setPlainText("one\ntwo")
+    put_cursor(editor, 1)
+
+    editor.add_cursors_to_line_ends()
+
+    assert cursors(editor) == [1]
+
+
+# The clipboard, with several cursors
+
+
+def test_copy_takes_every_selection_and_paste_gives_each_cursor_its_own(editor):
+    editor.setPlainText("ab\ncd\n\n")
+    place_cursors(editor, 0, len("ab\n"))
+    press(editor, Qt.Key.Key_Right, SHIFT)
+    press(editor, Qt.Key.Key_Right, SHIFT)
+
+    press(editor, Qt.Key.Key_C, CONTROL)
+    assert clipboard() == "ab\ncd"
+
+    place_cursors(editor, len("ab\ncd\n"), len("ab\ncd\n\n"))
+    press(editor, Qt.Key.Key_V, CONTROL)
+    assert editor.toPlainText() == "ab\ncd\nab\ncd"
+
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert editor.toPlainText() == "ab\ncd\n\n"
+
+
+def test_paste_of_anything_else_goes_in_whole_at_every_cursor(editor):
+    editor.setPlainText("a\nb")
+    QGuiApplication.clipboard().setText("xyz")
+    place_cursors(editor, 1, len("a\nb"))
+
+    press(editor, Qt.Key.Key_V, CONTROL)
+
+    assert editor.toPlainText() == "axyz\nbxyz"
+
+
+def test_cut_takes_every_selection(editor):
+    editor.setPlainText("one two\nthree")
+    place_cursors(editor, 0, len("one two\n"))
+    for _ in range(3):
+        press(editor, Qt.Key.Key_Right, SHIFT)
+
+    press(editor, Qt.Key.Key_X, CONTROL)
+
+    assert editor.toPlainText() == " two\nee"
+    assert clipboard() == "one\nthr"
+    assert cursors(editor) == [0, len(" two\n")]
