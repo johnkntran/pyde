@@ -1,5 +1,6 @@
 """The main application window."""
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -31,11 +32,11 @@ from pyde.devcontainer.config import (
     load_config,
 )
 from pyde.devcontainer.controller import DevContainer
-from pyde.editor import CodeEditor, dropped_paths
+from pyde.editor import PARAGRAPH_SEPARATOR, CodeEditor, dropped_paths
 from pyde.file_list import list_files
 from pyde.file_tabs import FileTabs
 from pyde.file_tree import FileTree
-from pyde.find_bar import PARAGRAPH_SEPARATOR, FindBar
+from pyde.find_bar import FindBar
 from pyde.keybindings import Keybindings
 from pyde.notice_bar import NoticeBar
 from pyde.palette import Palette
@@ -45,6 +46,8 @@ from pyde.settings import Settings
 from pyde.terminal import TerminalView
 
 STATUS_MESSAGE_MS = 10_000
+# The key for Add Cursors to Line Ends, which differs between the two systems.
+LINE_ENDS_KEY = "alt+shift+d" if sys.platform == "darwin" else "alt+shift+i"
 # Appended to the tab title of a file with unsaved changes.
 MODIFIED_MARK = " •"
 
@@ -210,6 +213,50 @@ class MainWindow(QMainWindow):
             ),
             ("edit.findInFiles", "Find in Files", self.find_in_files, "cmd+shift+f"),
         )
+        typing = self._while_typing
+        self._add_menu(
+            "Selection",
+            (
+                "selection.addCursorAbove",
+                "Add Cursor Above",
+                typing(CodeEditor.add_cursor_above),
+                "cmd+alt+up",
+            ),
+            (
+                "selection.addCursorBelow",
+                "Add Cursor Below",
+                typing(CodeEditor.add_cursor_below),
+                "cmd+alt+down",
+            ),
+            (
+                "selection.addCursorsToLineEnds",
+                "Add Cursors to Line Ends",
+                typing(CodeEditor.add_cursors_to_line_ends),
+                LINE_ENDS_KEY,
+            ),
+            (
+                "selection.selectNextOccurrence",
+                "Select Next Occurrence",
+                typing(CodeEditor.select_next_occurrence),
+                "cmd+d",
+            ),
+            (
+                "selection.moveLineUp",
+                "Move Line Up",
+                typing(CodeEditor.move_lines_up),
+                "alt+up",
+            ),
+            (
+                "selection.moveLineDown",
+                "Move Line Down",
+                typing(CodeEditor.move_lines_down),
+                "alt+down",
+            ),
+            # Anywhere but in a file, these keys are left to whatever has
+            # keyboard focus. On Windows, the key for the next occurrence is
+            # the one that ends a shell's input in the terminal.
+            scope=self._splitter,
+        )
         self._add_menu(
             "View",
             ("view.toggleFileTree", "Toggle File Tree", self.toggle_file_tree, "cmd+b"),
@@ -268,11 +315,17 @@ class MainWindow(QMainWindow):
                 else QAction.MenuRole.ApplicationSpecificRole
             )
 
-    def _add_menu(self, title: str, *commands: tuple) -> QMenu:
-        """Add a menu of commands, each given as (id, title, callback, key)."""
+    def _add_menu(
+        self, title: str, *commands: tuple, scope: QWidget | None = None
+    ) -> QMenu:
+        """Add a menu of commands, each given as (id, title, callback, key).
+
+        Their keys work anywhere in the window, or with a `scope`, only while
+        keyboard focus is inside that widget.
+        """
         menu = self.menuBar().addMenu(title)
         for command in commands:
-            menu.addAction(self.commands.register(*command))
+            menu.addAction(self.commands.register(*command, scope=scope))
         return menu
 
     # Opening
@@ -619,6 +672,23 @@ class MainWindow(QMainWindow):
         """Do as the picker on one of the sides was just told."""
         self.tabs = side
         self.set_previewing(previewing)
+
+    def _while_typing(
+        self, action: Callable[[CodeEditor], object]
+    ) -> Callable[[], None]:
+        """A command for the file being typed in, which does nothing while
+        keyboard focus is anywhere else.
+
+        The commands' scope sees to that for their keys, except on a Mac: its
+        menu bar takes the key of a menu item wherever keyboard focus is.
+        """
+
+        def run() -> None:
+            editor = self.focusWidget()
+            if isinstance(editor, CodeEditor):
+                action(editor)
+
+        return run
 
     def _in_raw(self, action: Callable[[], object]) -> Callable[[], None]:
         """A command that works on the text, so leaves any preview first."""

@@ -13,10 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pyde.editor import CodeEditor
-
-# Qt puts this character, not "\n", between the lines of a multi-line selection.
-PARAGRAPH_SEPARATOR = " "
+from pyde.editor import PARAGRAPH_SEPARATOR, CodeEditor
 
 
 class FindBar(QWidget):
@@ -140,6 +137,8 @@ class FindBar(QWidget):
         query = self.find_field.text()
         if editor is None or not query:
             return False
+        # What is found is to be the one thing selected.
+        editor.clear_extra_cursors()
         flags = self._flags(backward)
         found = editor.find(query, flags)
         if not found:
