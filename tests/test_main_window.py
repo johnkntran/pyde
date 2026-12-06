@@ -594,7 +594,7 @@ def test_the_selection_keys_work_in_the_file_being_typed_in(window, lines, wait_
     assert sorted(cursor.blockNumber() for cursor in editor.cursors()) == [0, 1, 2, 3]
 
     QTest.keyClick(editor, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
-    press(editor, window.commands["selection.addCursorsToLineEnds"].default_key)
+    press(editor, "alt+shift+i")
     QTest.keyClicks(editor, ";")
     # The selection only reaches the start of the empty last line.
     assert editor.toPlainText() == "word;\nmore;\nword;\n"
