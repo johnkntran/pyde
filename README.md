@@ -32,7 +32,6 @@ What differs from macOS:
   to Pyde, not to the shell. The keys for multiple cursors and for moving
   lines are the exception, as they work only in a file: ctrl+d still ends a
   shell's input.
-- **Add Cursors to Line Ends** is `alt+shift+i`.
 - Settings are kept in `%APPDATA%\Pyde`.
 - Dev containers are untested.
 
@@ -126,7 +125,7 @@ at them all. The commands are in the **Selection** menu.
   Capitals have to match, and a whole word is found only as a whole word:
   `id` is not found inside `width`. Select part of a word to find that text
   wherever it appears.
-- Select some lines and press `option+shift+d` (**Add Cursors to Line Ends**)
+- Select some lines and press `option+shift+i` (**Add Cursors to Line Ends**)
   to swap the selection for a cursor at the end of each line.
 - Press Escape, or click, to go back to one cursor: the one that blinks, which
   is the last you added.

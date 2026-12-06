@@ -1,6 +1,5 @@
 """The main application window."""
 
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -46,8 +45,6 @@ from pyde.settings import Settings
 from pyde.terminal import TerminalView
 
 STATUS_MESSAGE_MS = 10_000
-# The key for Add Cursors to Line Ends, which differs between the two systems.
-LINE_ENDS_KEY = "alt+shift+d" if sys.platform == "darwin" else "alt+shift+i"
 # Appended to the tab title of a file with unsaved changes.
 MODIFIED_MARK = " •"
 
@@ -232,7 +229,7 @@ class MainWindow(QMainWindow):
                 "selection.addCursorsToLineEnds",
                 "Add Cursors to Line Ends",
                 typing(CodeEditor.add_cursors_to_line_ends),
-                LINE_ENDS_KEY,
+                "alt+shift+i",
             ),
             (
                 "selection.selectNextOccurrence",
