@@ -679,8 +679,8 @@ class MainWindow(QMainWindow):
         """A command for the file being typed in, which does nothing while
         keyboard focus is anywhere else.
 
-        The commands' scope sees to that for their keys, except on a Mac: its
-        menu bar takes the key of a menu item wherever keyboard focus is.
+        The commands' scope sees to that for their keys. Chosen from the menu,
+        though, a command runs wherever keyboard focus is.
         """
 
         def run() -> None:

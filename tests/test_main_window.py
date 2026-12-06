@@ -632,8 +632,8 @@ def test_the_selection_keys_are_typed_as_usual_outside_a_file(
 def test_a_selection_command_run_from_the_menu_bar_needs_a_file_in_focus(
     window, lines, wait_until
 ):
-    # A Mac's menu bar takes the key of a menu item whatever has keyboard
-    # focus, so the command is run even from the find bar.
+    # Chosen from the menu, a command runs whatever has keyboard focus, even
+    # the find bar.
     editor = window.open_file(lines)
     show(window, wait_until)
     run(window, "edit.find")
