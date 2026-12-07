@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtCore import QMimeData, QPointF, QRect, QSize, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -69,6 +69,39 @@ def test_the_panel_at_the_bottom_has_tabs_for_the_terminal_and_the_search(window
     assert panel.widget(1) is window.search_panel
     # The terminal is the one in front to begin with.
     assert panel.currentWidget() is window.terminal_view
+
+
+def test_a_window_too_big_for_its_screen_opens_shrunk_to_fit_it(window, wait_until):
+    screen = window.screen().availableGeometry()
+    window.resize(screen.size() + QSize(100, 100))
+
+    show(window, wait_until)
+
+    # The frame is the window together with its title bar and borders.
+    assert screen.contains(window.frameGeometry())
+    assert window.frameGeometry().size() == screen.size()
+
+
+def test_a_window_that_fits_its_screen_opens_at_its_own_size_in_the_middle(
+    window, wait_until
+):
+    window.resize(600, 400)
+
+    show(window, wait_until)
+
+    assert window.size() == QSize(600, 400)
+    screen = window.screen().availableGeometry()
+    assert window.frameGeometry().center() == screen.center()
+
+
+def test_a_window_shown_again_stays_where_it_was_put(window, wait_until):
+    show(window, wait_until)
+    window.setGeometry(10, 20, 300, 250)
+    window.hide()
+
+    window.show()
+
+    assert window.geometry() == QRect(10, 20, 300, 250)
 
 
 def test_every_default_key_is_valid(window):
