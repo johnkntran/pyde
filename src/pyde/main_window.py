@@ -3,8 +3,14 @@
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QStandardPaths, Qt
-from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent
+from PySide6.QtCore import QPoint, QSize, QStandardPaths, Qt
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QDragEnterEvent,
+    QDropEvent,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
@@ -44,6 +50,8 @@ from pyde.search_panel import SearchPanel
 from pyde.settings import Settings
 from pyde.terminal import TerminalView
 
+# How big the window opens, on a screen with room for it.
+DEFAULT_SIZE = QSize(1200, 800)
 STATUS_MESSAGE_MS = 10_000
 # Appended to the tab title of a file with unsaved changes.
 MODIFIED_MARK = " •"
@@ -63,7 +71,9 @@ class MainWindow(QMainWindow):
     def __init__(self, config_dir: Path | None = None) -> None:
         super().__init__()
         self.setWindowTitle("Pyde")
-        self.resize(1200, 800)
+        self.resize(DEFAULT_SIZE)
+        # Whether the window has been shown, and so fitted to its screen.
+        self._fitted = False
         # The folder shown in the file tree; None until one is opened.
         self.folder: Path | None = None
         # Where the user's settings, and Pyde's own working files, are kept.
@@ -164,6 +174,33 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.container_label)
         self.keybindings.load()
         self.settings.load()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        # This comes just before the window appears, which is the first
+        # moment its title bar and borders can be measured.
+        if not self._fitted:
+            self._fitted = True
+            self._fit_to_screen()
+        super().showEvent(event)
+
+    def _fit_to_screen(self) -> None:
+        """Center the window on its screen, shrunk if need be so that all of
+        it shows, title bar included.
+
+        The screen's taskbar, Dock, and menu bar are left clear.
+        """
+        available = self.screen().availableGeometry()
+        # A window's size and place are those of its contents. Its frame goes
+        # around the outside, so this is where the contents have room to be.
+        room = available.marginsRemoved(self.windowHandle().frameMargins())
+        self.setGeometry(
+            QStyle.alignedRect(
+                Qt.LayoutDirection.LeftToRight,
+                Qt.AlignmentFlag.AlignCenter,
+                self.size().boundedTo(room.size()),
+                room,
+            )
+        )
 
     def _add_dock(
         self, title: str, name: str, widget: QWidget, area: Qt.DockWidgetArea
