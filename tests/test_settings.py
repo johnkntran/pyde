@@ -1,7 +1,7 @@
 import pytest
 from pygments.styles import get_all_styles
 
-from pyde import highlighter, jsonc
+from pyde import editor, highlighter, jsonc
 from pyde.settings import Settings
 
 
@@ -22,6 +22,10 @@ class Harness:
     def styles(self):
         return highlighter.styles.light, highlighter.styles.dark
 
+    @property
+    def word_wrap(self):
+        return editor.word_wrap.enabled
+
 
 @pytest.fixture
 def harness(qapp, tmp_path):
@@ -32,6 +36,7 @@ def test_without_a_file_the_styles_are_the_ones_pyde_ships_with(harness):
     harness.settings.load()
 
     assert harness.styles == ("default", "github-dark")
+    assert not harness.word_wrap
     assert harness.messages == []
 
 
@@ -71,6 +76,8 @@ def test_an_unknown_style_is_reported_and_the_rest_still_applies(harness):
         ('{"theme": {"light": 5}}', "unknown style 5 for light mode"),
         ('{"theme": {"dim": "monokai"}}', "unknown theme mode 'dim'"),
         ('{"theme": "monokai"}', '"theme" must be an object'),
+        ('{"word_wrap": "on"}', '"word_wrap" must be true or false'),
+        ('{"word_wrap": 1}', '"word_wrap" must be true or false'),
         ('{"font": "Menlo"}', "unknown setting 'font'"),
     ],
 )
@@ -78,6 +85,7 @@ def test_other_mistakes_are_reported_and_change_nothing(harness, text, problem):
     harness.load(text)
 
     assert harness.styles == ("default", "github-dark")
+    assert not harness.word_wrap
     assert len(harness.messages) == 1
     assert problem in harness.messages[0]
 
@@ -101,6 +109,19 @@ def test_removing_the_theme_restores_the_usual_styles(harness):
     assert harness.styles == ("default", "github-dark")
 
 
+def test_word_wrap_is_on_only_while_the_file_says_so(harness):
+    harness.load('{"word_wrap": true}')
+    assert harness.word_wrap
+    assert harness.messages == []
+
+    harness.load('{"word_wrap": false}')
+    assert not harness.word_wrap
+
+    harness.load('{"word_wrap": true}')
+    harness.load("{}")
+    assert not harness.word_wrap
+
+
 def test_saving_the_file_reapplies_it(harness, wait_until):
     harness.load('{"theme": {"dark": "monokai"}}')
 
@@ -118,14 +139,16 @@ def test_ensure_user_file_creates_a_template_that_changes_nothing(qapp, tmp_path
 
     assert jsonc.loads(text) == {}
     assert harness.styles == ("default", "github-dark")
+    assert not harness.word_wrap
     assert harness.messages == []
     # It lists every style there is to choose from, each name in one piece.
     lines = [line.removeprefix("  //").strip() for line in text.splitlines()]
     start = lines.index("The styles to choose from:") + 1
     listed = " ".join(lines[start : lines.index("", start)])
     assert listed.split(", ") == sorted(get_all_styles())
-    # And it shows the setting itself, ready to uncomment.
+    # And it shows each setting itself, ready to uncomment.
     assert '// "theme": { "light": "default", "dark": "github-dark" }' in text
+    assert '// "word_wrap": false' in text
     assert max(len(line) for line in text.splitlines()) <= 80
 
 
