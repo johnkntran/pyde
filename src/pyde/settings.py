@@ -1,11 +1,13 @@
 """The user's settings file.
 
     {
-      "theme": { "light": "xcode", "dark": "monokai" }
+      "theme": { "light": "xcode", "dark": "monokai" },
+      "word_wrap": true
     }
 
-So far it sets one thing: which Pygments style colors the code, in light mode
-and in dark. The file is watched, so changes apply as soon as it is saved.
+It sets which Pygments style colors the code, in light mode and in dark, and
+whether long lines wrap. The file is watched, so changes apply as soon as it
+is saved.
 """
 
 import textwrap
@@ -14,7 +16,7 @@ from pathlib import Path
 from pygments.styles import get_all_styles
 from PySide6.QtCore import QObject, Signal
 
-from pyde import highlighter, jsonc
+from pyde import editor, highlighter, jsonc
 from pyde.watched_file import WatchedFile
 
 _TEMPLATE = """\
@@ -27,9 +29,18 @@ _TEMPLATE = """\
   // The styles to choose from:
 {styles}
   //
-  // "theme": {{ "light": "{light}", "dark": "{dark}" }}
+  // "theme": {{ "light": "{light}", "dark": "{dark}" }},
+
+  // Whether a line too long to fit across the editor carries on along the
+  // rows below it. The gutter shows the line's number beside its first row
+  // only. With false, long lines run off the right edge instead.
+  //
+  // "word_wrap": false,
 }}
 """
+
+# Every setting there is.
+_NAMES = {"theme", "word_wrap"}
 
 
 class Settings(QObject):
@@ -80,7 +91,9 @@ class Settings(QObject):
             self.message.emit(f"{self.path.name}: {error}")
             return False
 
-        problems = [f"unknown setting {name!r}" for name in settings if name != "theme"]
+        problems = [
+            f"unknown setting {name!r}" for name in settings if name not in _NAMES
+        ]
         theme = settings.get("theme", {})
         if not isinstance(theme, dict):
             problems.append('"theme" must be an object with "light" and "dark"')
@@ -98,6 +111,13 @@ class Settings(QObject):
             else:
                 chosen[mode] = style
         highlighter.styles.set(chosen["light"], chosen["dark"])
+
+        # Left out, or given as anything else, long lines do not wrap.
+        word_wrap = settings.get("word_wrap", False)
+        if not isinstance(word_wrap, bool):
+            problems.append('"word_wrap" must be true or false')
+            word_wrap = False
+        editor.word_wrap.set(word_wrap)
 
         if problems:
             self.message.emit(f"{self.path.name}: " + "; ".join(problems))

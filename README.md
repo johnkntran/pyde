@@ -188,7 +188,9 @@ you save it.
 ```jsonc
 {
   // Which Pygments style colors the code, in light mode and in dark mode.
-  "theme": { "light": "xcode", "dark": "monokai" }
+  "theme": { "light": "xcode", "dark": "monokai" },
+  // Whether long lines wrap.
+  "word_wrap": true
 }
 ```
 
@@ -200,6 +202,10 @@ you save it.
 - Only the code's colors change. The background, the rest of the window, and
   the terminal keep their own colors, so a style made for a dark background
   is hard to read in light mode, and the other way around.
+- With `"word_wrap": true`, a line too long to fit across the editor carries
+  on along the rows below it. The gutter shows the line's number beside its
+  first row only, and is blank beside the rest. Left out, or `false`, long
+  lines run off the right edge and the editor scrolls sideways.
 
 ## Keyboard shortcuts
 

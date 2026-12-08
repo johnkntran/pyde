@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QRect, QSize, Qt
+from PySide6.QtCore import QMimeData, QObject, QRect, QSize, Qt, Signal
 from PySide6.QtGui import (
     QDragEnterEvent,
     QFontDatabase,
@@ -37,6 +37,28 @@ PARAGRAPH_SEPARATOR = "\u2029"
 _KEEP_ANCHOR = QTextCursor.MoveMode.KeepAnchor
 _MOVE = QTextCursor.MoveOperation
 _STANDARD_KEY = QKeySequence.StandardKey
+
+
+class _WordWrap(QObject):
+    """Whether a line too long to fit across an editor carries on along the
+    rows below it, rather than running off the right edge.
+
+    Every editor shares this, and lays its text out again when it changes.
+    """
+
+    changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.enabled = False
+
+    def set(self, enabled: bool) -> None:
+        if enabled != self.enabled:
+            self.enabled = enabled
+            self.changed.emit()
+
+
+word_wrap = _WordWrap()
 
 
 def dropped_paths(data: QMimeData) -> list[Path]:
@@ -125,7 +147,8 @@ class CodeEditor(QPlainTextEdit):
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         font.setPointSize(FONT_SIZE)
         self.setFont(font)
-        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        word_wrap.changed.connect(self._follow_word_wrap)
+        self._follow_word_wrap()
         self.setTabStopDistance(
             INDENT_WIDTH * self.fontMetrics().horizontalAdvance(" ")
         )
@@ -225,6 +248,8 @@ class CodeEditor(QPlainTextEdit):
         while block.isValid() and top <= event.rect().bottom():
             bottom = top + self.blockBoundingRect(block).height()
             if block.isVisible() and bottom >= event.rect().top():
+                # A line that wraps is numbered on its first row only. The
+                # gutter is left blank beside the rows it carries on along.
                 number = str(block.blockNumber() + 1)
                 painter.drawText(
                     0,
@@ -253,6 +278,17 @@ class CodeEditor(QPlainTextEdit):
             self._line_numbers.update(
                 0, rect.y(), self._line_numbers.width(), rect.height()
             )
+
+    # Word wrap
+
+    def _follow_word_wrap(self) -> None:
+        """Wrap long lines, or let them run off the edge, as the setting says."""
+        mode = QPlainTextEdit.LineWrapMode
+        # Qt scrolls to the cursor once it has laid the text out again. The
+        # line at the top of the view is to stay there instead.
+        top = self.firstVisibleBlock()
+        self.setLineWrapMode(mode.WidgetWidth if word_wrap.enabled else mode.NoWrap)
+        self.verticalScrollBar().setValue(top.firstLineNumber())
 
     # Keys
 

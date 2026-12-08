@@ -39,12 +39,13 @@ def no_unexpected_dialogs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def default_styles():
-    """Put the highlighting styles back as Pyde ships them after each test."""
+def default_settings():
+    """Put what the settings file sets back as Pyde ships it after each test."""
     yield
-    from pyde import highlighter
+    from pyde import editor, highlighter
 
     highlighter.styles.set(highlighter.LIGHT_STYLE, highlighter.DARK_STYLE)
+    editor.word_wrap.set(False)
 
 
 @pytest.fixture

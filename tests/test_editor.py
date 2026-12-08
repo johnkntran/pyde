@@ -2,9 +2,9 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QInputMethodEvent, QPalette, QTextCursor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QPlainTextEdit
 
-from pyde.editor import CodeEditor
+from pyde.editor import CodeEditor, word_wrap
 
 KEEP_ANCHOR = QTextCursor.MoveMode.KeepAnchor
 NO_MODIFIER = Qt.KeyboardModifier.NoModifier
@@ -64,6 +64,14 @@ def click(editor, position, modifier=NO_MODIFIER):
 
 def clipboard():
     return QGuiApplication.clipboard().text()
+
+
+def rows(editor, line):
+    """How many rows of the editor a line of the file, counted from 1, takes."""
+    block = editor.document().findBlockByNumber(line - 1)
+    # Qt lays a line out when it is first asked how big the line is.
+    editor.blockBoundingRect(block)
+    return block.layout().lineCount()
 
 
 def test_a_new_editor_is_untitled_and_unmodified(editor):
@@ -213,6 +221,78 @@ def test_the_line_number_gutter_widens_for_longer_files(editor):
 
     assert editor.line_number_area_width() > narrow
     assert editor.viewportMargins().left() == editor.line_number_area_width()
+
+
+def test_long_lines_run_off_the_edge_unless_word_wrap_is_on(editor, wait_until):
+    editor.setPlainText("word " * 100)
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    assert rows(editor, 1) == 1
+    assert editor.horizontalScrollBar().maximum() > 0
+
+    word_wrap.set(True)
+    assert rows(editor, 1) > 1
+    assert editor.horizontalScrollBar().maximum() == 0
+
+    word_wrap.set(False)
+    assert rows(editor, 1) == 1
+
+
+def test_an_editor_opened_while_word_wrap_is_on_wraps_as_well(qapp):
+    word_wrap.set(True)
+
+    editor = CodeEditor()
+
+    assert editor.lineWrapMode() == QPlainTextEdit.LineWrapMode.WidgetWidth
+    editor.deleteLater()
+
+
+def test_a_wrapped_line_is_numbered_beside_its_first_row_only(editor, wait_until):
+    word_wrap.set(True)
+    editor.setPlainText("word " * 100 + "\nlast")
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    assert rows(editor, 1) > 2
+
+    image = editor.grab().toImage()
+    view = editor.viewport().geometry()
+    gutter = range(editor.contentsRect().left(), view.left())
+    blank = image.pixelColor(gutter[0], view.top())
+
+    def numbered(top, bottom):
+        """Whether anything is drawn in the gutter between two heights."""
+        return any(
+            image.pixelColor(x, view.top() + y) != blank
+            for x in gutter
+            for y in range(round(top), round(bottom))
+        )
+
+    first, last = editor.document().firstBlock(), editor.document().lastBlock()
+    line = editor.blockBoundingGeometry(first).translated(editor.contentOffset())
+    row_height = line.height() / rows(editor, 1)
+    assert numbered(line.top(), line.top() + row_height)
+    assert not numbered(line.top() + row_height, line.bottom())
+    assert numbered(line.bottom(), line.bottom() + row_height)
+    assert last.blockNumber() == 1
+
+
+def test_turning_word_wrap_on_or_off_leaves_the_view_where_it_is(editor, wait_until):
+    lines = [f"{number} " + "word " * 60 for number in range(1, 501)]
+    editor.setPlainText("\n".join(lines))
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    # The cursor is left at the start of the file, far above what is in view.
+    editor.verticalScrollBar().setValue(300)
+    assert editor.firstVisibleBlock().blockNumber() == 300
+
+    word_wrap.set(True)
+    assert editor.firstVisibleBlock().blockNumber() == 300
+
+    word_wrap.set(False)
+    assert editor.firstVisibleBlock().blockNumber() == 300
 
 
 def test_a_file_is_colored_by_its_type_without_counting_as_an_edit(
