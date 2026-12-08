@@ -40,3 +40,47 @@ def test_error_line_numbers_survive_comment_removal():
 
     with pytest.raises(ValueError, match="line 4"):
         jsonc.loads(text)
+
+
+def test_with_member_changes_a_value_and_nothing_else():
+    text = '{\n\t"wrap": /* now */ false, // why\n\t"more": [1, {"wrap": false}],\n}'
+
+    changed = jsonc.with_member(text, "wrap", True)
+
+    assert changed == text.replace("/* now */ false", "/* now */ true")
+
+
+def test_with_member_replaces_a_value_of_any_size():
+    text = '{"wrap": {"a": [1, 2]}, "b": "wrap"}'
+
+    assert jsonc.with_member(text, "wrap", "on") == '{"wrap": "on", "b": "wrap"}'
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("{}", '{"wrap": true}'),
+        ('{"a": 1}', '{"a": 1, "wrap": true}'),
+        ('{ "a": [1], }', '{ "a": [1], "wrap": true, }'),
+        # A comment stays with the member it is about.
+        ('{\n  "a": 1 // one\n}\n', '{\n  "a": 1, // one\n  "wrap": true\n}\n'),
+        (
+            '{\n\t"a": {\n\t\t"b": 2,\n\t},\n}',
+            '{\n\t"a": {\n\t\t"b": 2,\n\t},\n\t"wrap": true,\n}',
+        ),
+        # Nothing but comments, as in a settings file not yet edited.
+        (
+            '// top\n{\n  // "wrap": false,\n}\n',
+            '// top\n{\n  // "wrap": false,\n  "wrap": true\n}\n',
+        ),
+        ('{\r\n  "a": 1\r\n}\r\n', '{\r\n  "a": 1,\r\n  "wrap": true\r\n}\r\n'),
+    ],
+)
+def test_with_member_adds_a_new_member_last_written_as_the_others_are(text, expected):
+    assert jsonc.with_member(text, "wrap", True) == expected
+
+
+@pytest.mark.parametrize("text", ["", '{"a": ', "[1, 2]", '"wrap"'])
+def test_with_member_refuses_text_that_is_not_an_object(text):
+    with pytest.raises(ValueError):
+        jsonc.with_member(text, "wrap", True)

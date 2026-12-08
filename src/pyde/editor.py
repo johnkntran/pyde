@@ -1,5 +1,6 @@
 """The text editing widget: one per open file."""
 
+import os
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -168,16 +169,40 @@ class CodeEditor(QPlainTextEdit):
         Raises OSError if the file cannot be read, and UnicodeDecodeError if it
         is not UTF-8 text.
         """
+        text = self._read(path)
+        self.clear_extra_cursors()
+        self.setPlainText(text)
+        self.path = path
+        self._highlight_for_path()
+
+    def reload(self) -> None:
+        """Show the file's text as it now is, after something else changed it.
+
+        Only the part that differs is replaced, so that the view and the
+        cursors stay where they are, and undo still works. Raises as `load`
+        does.
+        """
+        old, new = self.toPlainText(), self._read(self.path)
+        # How much the two have in common at the start, and after that at
+        # the end.
+        start = len(os.path.commonprefix([old, new]))
+        end = len(os.path.commonprefix([old[start:][::-1], new[start:][::-1]]))
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(utf16_length(old[:start]))
+        cursor.setPosition(utf16_length(old[: len(old) - end]), _KEEP_ANCHOR)
+        cursor.insertText(new[start : len(new) - end])
+        self.document().setModified(False)
+
+    def _read(self, path: Path) -> str:
+        """A file's text, with every line ending as Qt has them. How the file
+        ends its lines and indents is noted, for typing and saving."""
         # newline="" keeps the file's line endings, so they can be detected.
         with open(path, encoding="utf-8", newline="") as file:
             text = file.read()
         self._newline = "\r\n" if "\r\n" in text else "\n"
         uses_tabs = re.search(r"^\t", text, re.MULTILINE)
         self._indent = "\t" if uses_tabs else " " * INDENT_WIDTH
-        self.clear_extra_cursors()
-        self.setPlainText(text.replace("\r\n", "\n"))
-        self.path = path
-        self._highlight_for_path()
+        return text.replace("\r\n", "\n")
 
     def save(self, path: Path | None = None) -> None:
         """Write the contents to the file, or to a new path. Raises OSError."""

@@ -35,6 +35,14 @@ What differs from macOS:
 - Settings are kept in `%APPDATA%\Pyde`.
 - Dev containers are untested.
 
+## Command Palette
+
+Press `cmd+shift+p` to run any command by name. Type a few letters of it,
+such as `wrap` for **Toggle Word Wrap**, move through the matches with the
+arrow keys, and press return. Escape closes the palette. The commands are
+the ones in the menus, so it is also where to find one whose key you have
+forgotten, or that has none.
+
 ## Terminal
 
 Press ``ctrl+` `` to show the terminal and type in it, and again to hide it
@@ -206,6 +214,10 @@ you save it.
   on along the rows below it. The gutter shows the line's number beside its
   first row only, and is blank beside the rest. Left out, or `false`, long
   lines run off the right edge and the editor scrolls sideways.
+- **Toggle Word Wrap**, in the View menu and the Command Palette, turns
+  `word_wrap` on or off in the file for you, and creates the file if there
+  is none. The rest of the file, comments included, is left as it is. If
+  the file is open with changes you have not saved, save it first.
 
 ## Keyboard shortcuts
 

@@ -5,8 +5,9 @@ from PySide6.QtCore import QMimeData, QPointF, QRect, QSize, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPlainTextEdit
 
+from pyde import jsonc
 from pyde.keybindings import to_key_sequence
 from pyde.main_window import MainWindow
 
@@ -29,6 +30,12 @@ def run(window, command_id):
 
 def tab_titles(window):
     return [window.tabs.tabText(index) for index in range(window.tabs.count())]
+
+
+def take_match(window, query):
+    """Type into the palette, and take the best match."""
+    QTest.keyClicks(window.palette.field, query)
+    QTest.keyClick(window.palette.field, Qt.Key.Key_Return)
 
 
 def answer_unsaved_changes(monkeypatch, button):
@@ -708,6 +715,64 @@ def test_go_to_file_without_a_folder_explains_itself(window):
     assert window.statusBar().currentMessage() == "Open a folder to use Go to File"
 
 
+# The Command Palette
+
+
+def test_the_command_palette_lists_every_other_command_by_name(window, wait_until):
+    show(window, wait_until)
+
+    press(window, "cmd+shift+p")
+
+    assert window.palette.isVisible()
+    matches = window.palette.matches
+    listed = [matches.item(row).text() for row in range(matches.count())]
+    titles = [command.action.text() for command in window.commands]
+    assert listed == sorted(set(titles) - {"Command Palette…"})
+    # No two commands share a name, which would leave one of them out.
+    assert len(listed) == len(titles) - 1
+
+
+def test_the_command_palette_runs_the_command_chosen(window):
+    run(window, "view.commandPalette")
+
+    take_match(window, "new file")
+
+    assert tab_titles(window) == ["Untitled"]
+    assert window.palette.isHidden()
+
+
+def test_a_command_from_the_palette_acts_on_the_file_being_typed_in(
+    window, file, wait_until
+):
+    show(window, wait_until)
+    editor = window.open_file(file)
+    editor.setPlainText("one\ntwo")
+    wait_until(editor.hasFocus)
+
+    run(window, "view.commandPalette")
+    take_match(window, "add cursor below")
+
+    assert len(editor.cursors()) == 2
+    assert editor.hasFocus()
+
+
+def test_the_command_palette_can_be_swapped_for_go_to_file(
+    window, file, tmp_path, wait_until
+):
+    window.open_folder(tmp_path)
+    show(window, wait_until)
+    editor = window.open_file(file)
+    wait_until(editor.hasFocus)
+
+    run(window, "view.commandPalette")
+    take_match(window, "go to file")
+
+    assert window.palette.isVisible()
+    assert window.palette.field.placeholderText() == "Go to file"
+    QTest.keyClick(window.palette.field, Qt.Key.Key_Escape)
+    assert editor.hasFocus()
+
+
 # Terminal
 
 
@@ -1011,6 +1076,52 @@ def test_saving_the_settings_file_in_pyde_recolors_open_code(
 
     wait_until(lambda: color_at(script.document(), 0, 0) == "#a90d91")
     assert window.statusBar().currentMessage() == "Settings reloaded"
+
+
+def test_toggle_word_wrap_from_the_palette_writes_the_setting(window, file, tmp_path):
+    editor = window.open_file(file)
+    settings = tmp_path / "config" / "settings.json"
+    mode = QPlainTextEdit.LineWrapMode
+
+    run(window, "view.commandPalette")
+    take_match(window, "word wrap")
+
+    assert jsonc.loads(settings.read_text()) == {"word_wrap": True}
+    assert editor.lineWrapMode() == mode.WidgetWidth
+    assert window.statusBar().currentMessage() == "Word wrap on"
+
+    run(window, "view.toggleWordWrap")
+
+    assert jsonc.loads(settings.read_text()) == {"word_wrap": False}
+    assert editor.lineWrapMode() == mode.NoWrap
+    assert window.statusBar().currentMessage() == "Word wrap off"
+
+
+def test_toggling_word_wrap_shows_in_the_settings_file_if_it_is_open(window):
+    run(window, "preferences.openSettings")
+    tab = window.current_editor()
+
+    run(window, "view.toggleWordWrap")
+
+    assert tab.toPlainText().endswith('\n  "word_wrap": true\n}\n')
+    assert tab.toPlainText() == tab.path.read_text()
+    assert not tab.document().isModified()
+    assert tab_titles(window) == ["settings.json"]
+
+
+def test_toggling_word_wrap_waits_for_unsaved_settings_to_be_saved(window):
+    run(window, "preferences.openSettings")
+    tab = window.current_editor()
+    saved = tab.path.read_text()
+    tab.insertPlainText("// mine\n")
+
+    run(window, "view.toggleWordWrap")
+
+    assert tab.path.read_text() == saved
+    assert tab.lineWrapMode() == QPlainTextEdit.LineWrapMode.NoWrap
+    assert window.statusBar().currentMessage() == (
+        "Save settings.json before toggling word wrap"
+    )
 
 
 def test_a_mistake_in_the_settings_file_shows_in_the_status_bar(qapp, tmp_path):

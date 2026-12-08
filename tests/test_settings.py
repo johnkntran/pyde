@@ -1,8 +1,10 @@
 import pytest
 from pygments.styles import get_all_styles
+from PySide6.QtTest import QTest
 
 from pyde import editor, highlighter, jsonc
 from pyde.settings import Settings
+from pyde.watched_file import SETTLE_MS
 
 
 class Harness:
@@ -120,6 +122,65 @@ def test_word_wrap_is_on_only_while_the_file_says_so(harness):
     harness.load('{"word_wrap": true}')
     harness.load("{}")
     assert not harness.word_wrap
+
+
+def test_toggling_word_wrap_writes_it_into_the_file_and_applies_it(harness):
+    harness.load('// mine\n{\n  "theme": { "dark": "nord" }, // cooler\n}\n')
+
+    harness.settings.toggle_word_wrap()
+
+    assert harness.word_wrap
+    assert harness.path.read_text() == (
+        '// mine\n{\n  "theme": { "dark": "nord" }, // cooler\n'
+        '  "word_wrap": true,\n}\n'
+    )
+    assert harness.styles == ("default", "nord")
+    assert harness.messages == ["Word wrap on"]
+
+    harness.settings.toggle_word_wrap()
+
+    assert not harness.word_wrap
+    assert '\n  "word_wrap": false,\n' in harness.path.read_text()
+    assert harness.messages == ["Word wrap on", "Word wrap off"]
+    # Its own change to the file is not then taken for one to reload.
+    QTest.qWait(5 * SETTLE_MS)
+    assert harness.messages == ["Word wrap on", "Word wrap off"]
+
+
+def test_toggling_word_wrap_without_a_file_creates_one(qapp, tmp_path):
+    harness = Harness(tmp_path / "not-created-yet")
+
+    harness.settings.toggle_word_wrap()
+
+    text = harness.path.read_text()
+    assert harness.word_wrap
+    assert jsonc.loads(text) == {"word_wrap": True}
+    # It goes below what the new file says about the setting.
+    assert text.endswith('  // "word_wrap": false,\n  "word_wrap": true\n}\n')
+    assert harness.messages == ["Word wrap on"]
+
+
+def test_toggling_word_wrap_replaces_a_value_that_was_a_mistake(harness):
+    harness.load('{"word_wrap": "yes"}')
+    harness.messages.clear()
+
+    harness.settings.toggle_word_wrap()
+
+    assert harness.word_wrap
+    assert harness.path.read_text() == '{"word_wrap": true}'
+    assert harness.messages == ["Word wrap on"]
+
+
+def test_toggling_word_wrap_leaves_an_unreadable_file_alone(harness):
+    harness.load('{"theme": ')
+    harness.messages.clear()
+
+    harness.settings.toggle_word_wrap()
+
+    assert not harness.word_wrap
+    assert harness.path.read_text() == '{"theme": '
+    assert len(harness.messages) == 1
+    assert harness.messages[0].startswith("settings.json: ")
 
 
 def test_saving_the_file_reapplies_it(harness, wait_until):
