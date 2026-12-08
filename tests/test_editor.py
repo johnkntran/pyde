@@ -250,11 +250,17 @@ def test_an_editor_opened_while_word_wrap_is_on_wraps_as_well(qapp):
 
 def test_a_wrapped_line_is_numbered_beside_its_first_row_only(editor, wait_until):
     word_wrap.set(True)
-    editor.setPlainText("word " * 100 + "\nlast")
-    editor.resize(400, 300)
+    editor.setPlainText("word " * 30 + "\nlast")
+    editor.resize(400, 400)
     editor.show()
     wait_until(lambda: editor.viewport().height() > 0)
+    first, last = editor.document().firstBlock(), editor.document().lastBlock()
+    line = editor.blockBoundingGeometry(first).translated(editor.contentOffset())
+    row_height = line.height() / rows(editor, 1)
     assert rows(editor, 1) > 2
+    assert last.blockNumber() == 1
+    # Both lines are in view, however wide this system's font makes the first.
+    assert line.bottom() + row_height <= editor.viewport().height()
 
     image = editor.grab().toImage()
     view = editor.viewport().geometry()
@@ -269,13 +275,9 @@ def test_a_wrapped_line_is_numbered_beside_its_first_row_only(editor, wait_until
             for y in range(round(top), round(bottom))
         )
 
-    first, last = editor.document().firstBlock(), editor.document().lastBlock()
-    line = editor.blockBoundingGeometry(first).translated(editor.contentOffset())
-    row_height = line.height() / rows(editor, 1)
     assert numbered(line.top(), line.top() + row_height)
     assert not numbered(line.top() + row_height, line.bottom())
     assert numbered(line.bottom(), line.bottom() + row_height)
-    assert last.blockNumber() == 1
 
 
 def test_turning_word_wrap_on_or_off_leaves_the_view_where_it_is(editor, wait_until):
