@@ -293,6 +293,12 @@ class MainWindow(QMainWindow):
         )
         self._add_menu(
             "View",
+            (
+                "view.commandPalette",
+                "Command Palette…",
+                self.show_commands,
+                "cmd+shift+p",
+            ),
             ("view.toggleFileTree", "Toggle File Tree", self.toggle_file_tree, "cmd+b"),
             (
                 "view.collapseFolders",
@@ -321,6 +327,7 @@ class MainWindow(QMainWindow):
                 self.toggle_preview,
                 "cmd+shift+v",
             ),
+            ("view.toggleWordWrap", "Toggle Word Wrap", self.toggle_word_wrap),
         )
         preferences = self._add_menu(
             "Preferences",
@@ -445,6 +452,19 @@ class MainWindow(QMainWindow):
             placeholder="Go to file",
         )
 
+    def show_commands(self) -> None:
+        """Pick a command by typing part of its name, and run it."""
+        actions = {
+            command.action.text(): command.action
+            for command in self.commands
+            if command.id != "view.commandPalette"
+        }
+        self.palette.open(
+            sorted(actions),
+            lambda title: actions[title].trigger(),
+            placeholder="Run a command",
+        )
+
     def find_in_files(self) -> None:
         """Show the search of the folder's files, ready to type what to find.
 
@@ -472,6 +492,19 @@ class MainWindow(QMainWindow):
 
     def open_settings(self) -> None:
         self.open_file(self.settings.ensure_user_file())
+
+    def toggle_word_wrap(self) -> None:
+        """Turn word wrap on or off, by changing it in the settings file."""
+        path = self.settings.path.resolve()
+        tab = next((editor for editor in self.editors() if editor.path == path), None)
+        if tab is not None and tab.document().isModified():
+            # Changing the file would leave the tab at odds with it, and
+            # saving the tab would then undo the change.
+            self._report(f"Save {path.name} before toggling word wrap")
+            return
+        self.settings.toggle_word_wrap()
+        if tab is not None:
+            tab.reload()
 
     def open_keybindings(self) -> None:
         self.open_file(self.keybindings.ensure_user_file())

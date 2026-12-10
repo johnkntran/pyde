@@ -1,7 +1,7 @@
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget
 
 from pyde.palette import MAX_MATCHES, Palette
 
@@ -116,6 +116,32 @@ def test_escape_closes_without_choosing_and_returns_focus(harness, wait_until):
 
     assert harness.chosen == []
     assert harness.palette.isHidden()
+    assert harness.elsewhere.hasFocus()
+
+
+def test_choosing_returns_focus_before_acting_on_the_choice(harness, wait_until):
+    harness.elsewhere.setFocus()
+    focused = []
+    harness.palette.open(
+        ITEMS, lambda _item: focused.append(QApplication.focusWidget())
+    )
+    wait_until(harness.palette.field.hasFocus)
+
+    harness.press(Qt.Key.Key_Return)
+
+    assert focused == [harness.elsewhere]
+
+
+def test_opened_again_while_open_it_still_returns_focus_to_where_it_was(
+    harness, wait_until
+):
+    harness.elsewhere.setFocus()
+    harness.open()
+    wait_until(harness.palette.field.hasFocus)
+
+    harness.open(["other.txt"])
+    harness.press(Qt.Key.Key_Escape)
+
     assert harness.elsewhere.hasFocus()
 
 

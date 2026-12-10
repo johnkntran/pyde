@@ -76,6 +76,25 @@ class Settings(QObject):
             self.load()
         return self.path
 
+    def toggle_word_wrap(self) -> None:
+        """Have long lines wrap if they do not, or stop if they do, by writing
+        the setting into the file as the user would: the rest of the file is
+        left as it is, and the file is created if it does not exist."""
+        wrap = not editor.word_wrap.enabled
+        # Read and written with their line endings as they are in the file.
+        text = self.ensure_user_file().read_text(encoding="utf-8", newline="")
+        try:
+            text = jsonc.with_member(text, "word_wrap", wrap)
+        except ValueError as error:
+            # The file has to be put right by hand before it can be added to.
+            self.message.emit(f"{self.path.name}: {error}")
+            return
+        self.path.write_text(text, encoding="utf-8", newline="")
+        # Applied now, not when the change to the file is noticed. Anything
+        # else wrong with the file is reported in place of the confirmation.
+        if self._apply(self._file.read()):
+            self.message.emit("Word wrap on" if wrap else "Word wrap off")
+
     def _reload(self) -> None:
         if self._apply(self._file.read()):
             self.message.emit("Settings reloaded")

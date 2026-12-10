@@ -62,7 +62,10 @@ class Palette(QFrame):
         """Offer the candidates, and call `on_choose` with the one picked."""
         self._candidates = candidates
         self._on_choose = on_choose
-        self._focus_before = QApplication.focusWidget()
+        if not self.isVisible():
+            # Opened again while open, to pick something else, focus is in
+            # the palette itself.
+            self._focus_before = QApplication.focusWidget()
         self.field.setPlaceholderText(placeholder)
         self.field.clear()
         self._show_matches("")
@@ -121,5 +124,7 @@ class Palette(QFrame):
     def _choose(self, item: QListWidgetItem | None) -> None:
         if item is None or not item.flags() & Qt.ItemFlag.ItemIsEnabled:
             return
-        self.hide()
+        # Focus goes back first, so that what was chosen acts where the user
+        # was working, and is free to move focus on from there.
+        self.dismiss()
         self._on_choose(item.text())

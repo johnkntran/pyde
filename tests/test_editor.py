@@ -212,6 +212,36 @@ def test_shift_tab_without_a_selection_outdents_the_current_line(editor):
     assert editor.toPlainText() == "    one\ntwo"
 
 
+def test_reloading_shows_a_change_to_the_file_and_keeps_the_place(
+    editor, tmp_path, wait_until
+):
+    # Qt counts the first line's emoji as two characters, and Python as one.
+    lines = ["\N{SLIGHTLY SMILING FACE}", *(f"line {number}" for number in range(500))]
+    path = tmp_path / "notes.txt"
+    path.write_text("\n".join(lines), encoding="utf-8")
+    editor.load(path)
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    editor.verticalScrollBar().setValue(300)
+    put_cursor(editor, editor.document().findBlockByNumber(310).position() + 2)
+
+    before = "\n".join(lines)
+    lines[305:307] = ["changed"]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    editor.reload()
+
+    assert editor.toPlainText() == "\n".join(lines)
+    assert not editor.document().isModified()
+    assert editor.firstVisibleBlock().blockNumber() == 300
+    # The cursor is in the line it was in, which is now one line further up.
+    assert editor.textCursor().block().text() == "line 309"
+    assert editor.textCursor().positionInBlock() == 2
+
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert editor.toPlainText() == before
+
+
 def test_the_line_number_gutter_widens_for_longer_files(editor):
     editor.setPlainText("\n".join(["line"] * 99))
     narrow = editor.line_number_area_width()
