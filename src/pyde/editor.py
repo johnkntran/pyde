@@ -711,6 +711,7 @@ class CodeEditor(QPlainTextEdit):
                     cursor.setPosition(start)
                     cursor.setPosition(end, _KEEP_ANCHOR)
                 cursor.insertText(text)
+            self._hand_to_qt(self.textCursor())
             super().inputMethodEvent(event)
         self._set_cursors(self.cursors())
 
@@ -732,13 +733,14 @@ class CodeEditor(QPlainTextEdit):
         others = []
         with self._one_undo_step():
             for cursor in self._extra_cursors:
-                self.setTextCursor(cursor)
+                self._hand_to_qt(cursor)
                 self._press(event)
                 others.append(self.textCursor())
             # Qt scrolled to each cursor in passing. From where the view was,
             # it now moves only as far as the cursor to keep in view needs.
+            self._update_scroll_range()
             put_view_back()
-            self.setTextCursor(lead)
+            self._hand_to_qt(lead)
             self._press(event)
         cursors = [self.textCursor(), *others]
         if state(cursors) == before:
@@ -747,6 +749,47 @@ class CodeEditor(QPlainTextEdit):
             put_view_back()
         else:
             self._set_cursors(cursors)
+
+    def _hand_to_qt(self, cursor: QTextCursor) -> None:
+        """Make a cursor Qt's own, for Qt to do at it what a key does, part of
+        the way through an undo step.
+
+        Qt is told that lines have changed only when the step ends. Until
+        then it goes by how it last laid them out, and to bring its cursor
+        into view it looks the cursor up in its line's layout, which crashes
+        if the line has since grown past where the cursor is. So Qt is kept
+        from looking in a layout that a change has left behind.
+        """
+        self._update_scroll_range()
+        document = self.document()
+        first = document.findBlock(cursor.selectionStart())
+        last = document.findBlock(cursor.selectionEnd())
+        # Qt lays a line out afresh if it has no layout for it. An earlier
+        # cursor's key may have changed the lines that this cursor is in.
+        first.clearLayout()
+        last.clearLayout()
+        self.setTextCursor(cursor)
+        # The key may leave the cursor in the line that its selection starts
+        # in, by deleting the selection, or in the line above, as Backspace
+        # does from the start of a line. Qt lays the first out just before
+        # the key changes it, and the second too if it shows. So the top of
+        # the line is put in view now, where Qt would bring it anyway, and Qt
+        # then has no need to look. That is the line above if it shows only
+        # in part, as a line that wraps can.
+        above = first.previous()
+        top = above if above == self.firstVisibleBlock() else first
+        bar = self.verticalScrollBar()
+        bar.setValue(min(bar.value(), top.firstLineNumber()))
+        # Out of view, the line above is not laid out until the key is done.
+        above.clearLayout()
+
+    def _update_scroll_range(self) -> None:
+        """Have Qt work out again how far there is to scroll, part of the way
+        through an undo step. It is not told until the step ends that there
+        are more lines or fewer, and scrolling to a line past the last there
+        now is takes it all but forever."""
+        layout = self.document().documentLayout()
+        layout.documentSizeChanged.emit(layout.documentSize())
 
     def _undo_or_redo(self, event: QKeyEvent) -> None:
         """Undo or redo, keeping every cursor.
