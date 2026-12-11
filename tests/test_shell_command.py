@@ -59,13 +59,6 @@ def test_installing_links_the_command_to_the_launcher(script, link, install):
     assert link.readlink() == script
 
 
-def test_installing_again_changes_nothing(script, link, install):
-    install()
-
-    assert install() == [INSTALLED.format(link.parent)] * 2
-    assert link.readlink() == script
-
-
 def test_a_link_to_another_copy_of_pyde_is_replaced(script, link, install, tmp_path):
     link.parent.mkdir(parents=True)
     link.symlink_to(tmp_path / "Old.app" / "pyde")
@@ -86,12 +79,34 @@ def test_a_file_that_is_not_a_link_is_left_alone(script, link, install):
 
 
 @pytest.fixture
-def locked_folder(link):
-    """The folder the command goes in, as one only an administrator can change."""
-    link.parent.mkdir(parents=True)
-    link.parent.chmod(0o555)
-    yield
+def lock_folder(link):
+    """Make the folder the command goes in one only an administrator can change."""
+
+    def lock_folder():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.parent.chmod(0o555)
+
+    yield lock_folder
     link.parent.chmod(0o755)
+
+
+@pytest.fixture
+def administrator(monkeypatch):
+    """Stand in for the command that has macOS ask for a password.
+
+    It exits with the code given. What it was asked to link is collected.
+    """
+    asked = []
+
+    def administrator(exit_code):
+        def command(*paths):
+            asked.append(paths)
+            return ["/bin/sh", "-c", f"exit {exit_code}"]
+
+        monkeypatch.setattr(shell_command, "_administrator_command", command)
+        return asked
+
+    return administrator
 
 
 @pytest.mark.parametrize(
@@ -99,22 +114,27 @@ def locked_folder(link):
     [(0, INSTALLED), (1, "The pyde command was not installed")],
 )
 def test_a_folder_pyde_may_not_change_is_left_to_an_administrator(
-    script, link, install, locked_folder, monkeypatch, wait_until, exit_code, report
+    script, link, install, lock_folder, administrator, wait_until, exit_code, report
 ):
-    # Stands in for the command that has macOS ask for a password.
-    asked = []
-
-    def administrator_command(*paths):
-        asked.append(paths)
-        return ["/bin/sh", "-c", f"exit {exit_code}"]
-
-    monkeypatch.setattr(shell_command, "_administrator_command", administrator_command)
+    asked = administrator(exit_code)
+    lock_folder()
 
     reports = install()
     wait_until(lambda: reports)
 
     assert asked == [(script, link)]
     assert reports == [report.format(link.parent)]
+
+
+def test_a_command_already_installed_asks_for_no_password(
+    script, link, install, lock_folder, administrator
+):
+    asked = administrator(0)
+    install()
+    lock_folder()
+
+    assert install() == [INSTALLED.format(link.parent)] * 2
+    assert asked == []
 
 
 def test_the_command_is_offered_only_by_an_app_with_a_launcher(
