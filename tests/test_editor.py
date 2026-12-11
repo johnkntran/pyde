@@ -1,3 +1,5 @@
+import faulthandler
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QInputMethodEvent, QPalette, QTextCursor
@@ -859,6 +861,121 @@ def test_a_key_that_does_nothing_leaves_the_view_where_it_is(editor, wait_until)
     click(editor, editor.document().findBlockByNumber(305).position(), ALT)
     assert sorted(cursor.blockNumber() for cursor in editor.cursors()) == [0, 1, 305]
     assert scroll_bar.value() == 300
+
+
+# Qt is not told that lines have changed until an undo step ends. Part of the
+# way through one, it crashed if it had to scroll to a cursor that a key had
+# left further along its line than the line used to reach.
+
+
+def scrolled_editor(editor, wait_until, text, top):
+    """Show some text in an editor too short for it."""
+    editor.setPlainText(text)
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    editor.verticalScrollBar().setValue(top)
+    assert editor.firstVisibleBlock().blockNumber() == top
+
+
+def test_typing_at_two_cursors_in_a_line_that_is_out_of_view(editor, wait_until):
+    lines = ["abc", *(f"line {number}" for number in range(2, 101))]
+    scrolled_editor(editor, wait_until, "\n".join(lines), top=0)
+    place_cursors(editor, 0, 2)
+    editor.verticalScrollBar().setValue(50)
+
+    QTest.keyClicks(editor, "x")
+
+    assert editor.toPlainText().startswith("xabxc\nline 2\n")
+    assert cursors(editor) == [1, 4]
+    # The latest cursor is brought back into view.
+    assert editor.firstVisibleBlock().blockNumber() == 0
+
+
+def test_backspace_from_the_start_of_the_top_line_in_view(editor, wait_until):
+    lines = [f"line {number}" for number in range(1, 101)]
+    scrolled_editor(editor, wait_until, "\n".join(lines), top=0)
+    put_cursor(editor, editor.document().findBlockByNumber(41).position())
+    editor.add_cursor_above()
+    assert sorted(cursor.blockNumber() for cursor in editor.cursors()) == [40, 41]
+    # The latest cursor, on the upper of the two lines, is on the top line.
+    editor.verticalScrollBar().setValue(40)
+    assert editor.firstVisibleBlock() == editor.textCursor().block()
+
+    press(editor, Qt.Key.Key_Backspace)
+
+    joined = editor.document().findBlockByNumber(39)
+    assert joined.text() == "line 40line 41line 42"
+    assert [cursor.block() for cursor in editor.cursors()] == [joined, joined]
+    assert editor.firstVisibleBlock() == joined
+
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert editor.toPlainText() == "\n".join(lines)
+
+
+def test_typing_over_a_selection_that_starts_above_the_view(editor, wait_until):
+    lines = ["ab", *(f"line {number}" for number in range(2, 101))]
+    scrolled_editor(editor, wait_until, "\n".join(lines), top=0)
+    # From the end of the first line into the fifth, and a cursor in the
+    # seventh.
+    put_cursor(editor, len("ab"))
+    click(editor, editor.document().findBlockByNumber(4).position() + 2, SHIFT)
+    click(editor, editor.document().findBlockByNumber(6).position(), ALT)
+    assert len(editor.cursors()) == 2
+    editor.verticalScrollBar().setValue(2)
+
+    QTest.keyClicks(editor, "x")
+
+    assert editor.toPlainText().startswith("abxne 5\nline 6\nxline 7\n")
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert editor.toPlainText() == "\n".join(lines)
+
+
+def test_a_cursor_deleting_the_lines_that_the_view_was_past(editor, wait_until, capfd):
+    lines = [f"line {number}" for number in range(1, 301)]
+    scrolled_editor(editor, wait_until, "\n".join(lines), top=0)
+    start = [editor.document().findBlockByNumber(n).position() for n in range(300)]
+    # Lines 100 to 239 selected, and a cursor in line 255, with the view
+    # scrolled to line 251: further down than there will be lines left.
+    put_cursor(editor, start[239], anchor=start[99])
+    editor.verticalScrollBar().setValue(250)
+    click(editor, start[254], ALT)
+    assert len(editor.cursors()) == 2
+
+    # Qt took so long over scrolling back there that it never finished. If it
+    # does again, this says where it is and stops the tests, as nothing can
+    # interrupt it.
+    with capfd.disabled():
+        faulthandler.dump_traceback_later(60, exit=True)
+        try:
+            press(editor, Qt.Key.Key_Backspace)
+        finally:
+            faulthandler.cancel_dump_traceback_later()
+
+    assert editor.document().blockCount() == 159
+    assert editor.toPlainText().startswith("line 1\n")
+    assert "line 99\nline 240\n" in editor.toPlainText()
+    assert editor.textCursor().block().text() == "line 254line 255"
+    # The latest cursor is in view.
+    top = editor.firstVisibleBlock().blockNumber()
+    assert top <= editor.textCursor().blockNumber() < top + 20
+
+
+def test_composing_text_at_two_cursors_in_a_line_that_is_out_of_view(
+    editor, wait_until
+):
+    lines = ["abc", *(f"line {number}" for number in range(2, 101))]
+    scrolled_editor(editor, wait_until, "\n".join(lines), top=0)
+    place_cursors(editor, 0, 2)
+    editor.verticalScrollBar().setValue(50)
+    composed = QInputMethodEvent()
+    composed.setCommitString("é")
+
+    QApplication.sendEvent(editor, composed)
+
+    assert editor.toPlainText().startswith("éabéc\nline 2\n")
+    assert cursors(editor) == [1, 4]
+    assert editor.firstVisibleBlock().blockNumber() == 0
 
 
 def test_text_composed_from_several_keys_goes_in_at_every_cursor(editor):
