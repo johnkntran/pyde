@@ -148,6 +148,9 @@ class MainWindow(QMainWindow):
         )
         hide_panel.clicked.connect(self._hide_panel)
         self.panel.setCornerWidget(hide_panel)
+        # The panel stays out of the way until it is asked for. The terminal
+        # starts when it is first shown, so until then there is no shell.
+        self.panel_dock.hide()
 
         # The file tree runs the full height of the window, with the panel
         # beside it rather than underneath.

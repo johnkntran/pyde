@@ -4,7 +4,7 @@ import sys
 
 import pytest
 from PySide6.QtCore import QEvent, Qt
-from PySide6.QtGui import QAction, QGuiApplication, QKeyEvent
+from PySide6.QtGui import QAction, QColor, QGuiApplication, QKeyEvent, QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineCore import QWebEnginePage
 from PySide6.QtWidgets import QApplication
@@ -33,17 +33,20 @@ SCREEN = """
 
 
 class Harness:
-    """A terminal on screen, with helpers to type into it and read it."""
+    """A terminal, with helpers to show it, type into it, and read it."""
 
     def __init__(self, folder, wait_until):
         self.wait_until = wait_until
         self.view = TerminalView()
         self.view.set_folder(folder)
         self.view.resize(800, 400)
+
+    def show(self):
+        """Put the terminal on screen, and wait for its page to load."""
         started = []
         self.view.started.connect(lambda: started.append(True))
         self.view.show()
-        wait_until(lambda: started, timeout=30)
+        self.wait_until(lambda: started, timeout=30)
 
     def evaluate(self, script):
         results = []
@@ -74,11 +77,79 @@ class Harness:
 
 
 @pytest.fixture
-def harness(qapp, tmp_path, wait_until):
+def unshown(qapp, tmp_path, wait_until):
+    """A terminal that has yet to be shown."""
     harness = Harness(tmp_path, wait_until)
     yield harness
     harness.view.shutdown()
     harness.view.close()
+
+
+@pytest.fixture
+def harness(unshown):
+    """A terminal on screen."""
+    unshown.show()
+    return unshown
+
+
+def test_nothing_is_loaded_or_run_until_the_terminal_is_shown(unshown):
+    # No page has been asked for, and without one there is no shell.
+    assert unshown.view.page().requestedUrl().isEmpty()
+    assert not unshown.view.running
+
+    unshown.show()
+
+    assert unshown.view.running
+
+
+def test_what_is_asked_of_a_terminal_before_it_is_shown_happens_once_it_is(
+    unshown, wait_until
+):
+    statuses = []
+    unshown.view.show_message("A word from Pyde.")
+    unshown.view.run_task(
+        ["/bin/sh", "-c", "echo task-$((1 + 1))"], shell_environment(), statuses.append
+    )
+    assert not unshown.view.running
+
+    unshown.show()
+
+    wait_until(lambda: statuses == [0])
+    unshown.wait_for("task-2")
+    screen = unshown.screen()
+    assert screen.index("A word from Pyde.") < screen.index("task-2")
+
+
+def test_nothing_starts_between_the_page_fitting_itself_and_being_ready(unshown):
+    # The page reports its size when it fits itself to the view, just before
+    # it reports that it is ready. A task that came in between ran twice.
+    unshown.view.resized(24, 80)
+
+    unshown.view.run_task(["/usr/bin/true"], shell_environment(), lambda status: None)
+
+    assert not unshown.view.running
+
+
+def test_clearing_the_screen_drops_what_was_written_before_it_was_shown(unshown):
+    unshown.view.show_message("A word from Pyde.")
+    unshown.view.use_shell()
+
+    unshown.show()
+    unshown.type("echo shown-$((1 + 1))\r")
+
+    unshown.wait_for("shown-2")
+    assert "A word from Pyde." not in unshown.screen()
+
+
+def test_a_terminal_whose_page_is_loading_is_the_color_behind_text(unshown):
+    palette = unshown.view.palette()
+    palette.setColor(QPalette.ColorRole.Base, QColor("#123456"))
+    unshown.view.setPalette(palette)
+
+    unshown.view.show()
+
+    # A web view's own color is white, which would flash in a dark window.
+    assert unshown.view.page().backgroundColor() == QColor("#123456")
 
 
 def test_typing_a_command_runs_it_and_shows_its_output(harness):

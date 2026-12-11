@@ -67,7 +67,9 @@ def _run_smoke_test(app: QApplication, window: MainWindow) -> None:
         window.terminal_view.shutdown()
         app.exit(1 if problems else 0)
 
-    # A shell writes its prompt as soon as it starts.
+    # The terminal starts when it is first shown, and a shell writes its
+    # prompt as soon as it starts.
+    window.toggle_terminal()
     watch = QTimer(window, interval=SMOKE_TEST_POLL_MS)
     watch.timeout.connect(lambda: window.terminal_view.has_output and finish(True))
     watch.start()
