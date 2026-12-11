@@ -291,6 +291,7 @@ class MainWindow(QMainWindow):
             # the one that ends a shell's input in the terminal.
             scope=self._splitter,
         )
+        folding = self._folding
         self._add_menu(
             "View",
             (
@@ -328,6 +329,15 @@ class MainWindow(QMainWindow):
                 "cmd+shift+v",
             ),
             ("view.toggleWordWrap", "Toggle Word Wrap", self.toggle_word_wrap),
+            ("view.fold", "Fold", folding(CodeEditor.fold), "cmd+alt+["),
+            ("view.unfold", "Unfold", folding(CodeEditor.unfold), "cmd+alt+]"),
+            ("view.foldAll", "Fold All", folding(CodeEditor.fold_all), "cmd+k cmd+0"),
+            (
+                "view.unfoldAll",
+                "Unfold All",
+                folding(CodeEditor.unfold_all),
+                "cmd+k cmd+j",
+            ),
         )
         preferences = self._add_menu(
             "Preferences",
@@ -756,6 +766,21 @@ class MainWindow(QMainWindow):
                 action(editor)
 
         return run
+
+    def _folding(self, action: Callable[[CodeEditor], object]) -> Callable[[], None]:
+        """A command that folds lines of the file being typed in, or says why
+        it cannot."""
+
+        def run(editor: CodeEditor) -> None:
+            if editor.folding:
+                action(editor)
+            else:
+                self._report(
+                    "This kind of file is not among those that code_folding lists"
+                    " in the settings"
+                )
+
+        return self._while_typing(run)
 
     def _in_raw(self, action: Callable[[], object]) -> Callable[[], None]:
         """A command that works on the text, so leaves any preview first."""

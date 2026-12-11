@@ -2,14 +2,16 @@
 
     {
       "theme": { "light": "xcode", "dark": "monokai" },
+      "code_folding": [".json", ".py"],
       "word_wrap": true
     }
 
-It sets which Pygments style colors the code, in light mode and in dark, and
-whether long lines wrap. The file is watched, so changes apply as soon as it
-is saved.
+It sets which Pygments style colors the code, in light mode and in dark, which
+kinds of file have lines that fold, and whether long lines wrap. The file is
+watched, so changes apply as soon as it is saved.
 """
 
+import json
 import textwrap
 from pathlib import Path
 
@@ -31,6 +33,14 @@ _TEMPLATE = """\
   //
   // "theme": {{ "light": "{light}", "dark": "{dark}" }},
 
+  // The kinds of file whose lines fold, each given as the end of its name.
+  // In those files, a line with lines below it that are indented further has
+  // an arrow beside its number. Click the arrow, or choose Fold from the View
+  // menu, to fold those lines away, and again to bring them back. With [],
+  // no file's lines fold.
+  //
+  // "code_folding": {folding},
+
   // Whether a line too long to fit across the editor carries on along the
   // rows below it. The gutter shows the line's number beside its first row
   // only. With false, long lines run off the right edge instead.
@@ -40,7 +50,7 @@ _TEMPLATE = """\
 """
 
 # Every setting there is.
-_NAMES = {"theme", "word_wrap"}
+_NAMES = {"theme", "code_folding", "word_wrap"}
 
 
 class Settings(QObject):
@@ -70,6 +80,7 @@ class Settings(QObject):
                 styles="\n".join(f"  //   {line}" for line in lines),
                 light=highlighter.LIGHT_STYLE,
                 dark=highlighter.DARK_STYLE,
+                folding=json.dumps(editor.FOLDING_EXTENSIONS),
             )
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(template, encoding="utf-8")
@@ -130,6 +141,19 @@ class Settings(QObject):
             else:
                 chosen[mode] = style
         highlighter.styles.set(chosen["light"], chosen["dark"])
+
+        # Left out, or given as anything else, the files whose lines fold are
+        # the ones Pyde comes with.
+        folding = settings.get("code_folding", editor.FOLDING_EXTENSIONS)
+        if not isinstance(folding, list | tuple) or not all(
+            isinstance(extension, str) and extension.startswith(".")
+            for extension in folding
+        ):
+            problems.append(
+                '"code_folding" must be a list of file extensions, such as [".json"]'
+            )
+            folding = editor.FOLDING_EXTENSIONS
+        editor.code_folding.set(tuple(extension.lower() for extension in folding))
 
         # Left out, or given as anything else, long lines do not wrap.
         word_wrap = settings.get("word_wrap", False)

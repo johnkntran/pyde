@@ -28,6 +28,10 @@ class Harness:
     def word_wrap(self):
         return editor.word_wrap.enabled
 
+    @property
+    def code_folding(self):
+        return editor.code_folding.extensions
+
 
 @pytest.fixture
 def harness(qapp, tmp_path):
@@ -39,6 +43,7 @@ def test_without_a_file_the_styles_are_the_ones_pyde_ships_with(harness):
 
     assert harness.styles == ("default", "github-dark")
     assert not harness.word_wrap
+    assert harness.code_folding == (".json", ".jsonl", ".jsonc")
     assert harness.messages == []
 
 
@@ -80,6 +85,10 @@ def test_an_unknown_style_is_reported_and_the_rest_still_applies(harness):
         ('{"theme": "monokai"}', '"theme" must be an object'),
         ('{"word_wrap": "on"}', '"word_wrap" must be true or false'),
         ('{"word_wrap": 1}', '"word_wrap" must be true or false'),
+        ('{"code_folding": ".py"}', '"code_folding" must be a list of file ext'),
+        ('{"code_folding": ["py"]}', '"code_folding" must be a list of file ext'),
+        ('{"code_folding": [".py", 5]}', '"code_folding" must be a list of file ext'),
+        ('{"code_folding": true}', '"code_folding" must be a list of file ext'),
         ('{"font": "Menlo"}', "unknown setting 'font'"),
     ],
 )
@@ -88,6 +97,7 @@ def test_other_mistakes_are_reported_and_change_nothing(harness, text, problem):
 
     assert harness.styles == ("default", "github-dark")
     assert not harness.word_wrap
+    assert harness.code_folding == (".json", ".jsonl", ".jsonc")
     assert len(harness.messages) == 1
     assert problem in harness.messages[0]
 
@@ -122,6 +132,20 @@ def test_word_wrap_is_on_only_while_the_file_says_so(harness):
     harness.load('{"word_wrap": true}')
     harness.load("{}")
     assert not harness.word_wrap
+
+
+def test_code_folding_lists_the_kinds_of_file_whose_lines_fold(harness):
+    harness.load('{"code_folding": [".py", ".YAML", ".d.ts"]}')
+    assert harness.code_folding == (".py", ".yaml", ".d.ts")
+    assert harness.messages == []
+
+    # With none listed, no file's lines fold.
+    harness.load('{"code_folding": []}')
+    assert harness.code_folding == ()
+    assert harness.messages == []
+
+    harness.load("{}")
+    assert harness.code_folding == (".json", ".jsonl", ".jsonc")
 
 
 def test_toggling_word_wrap_writes_it_into_the_file_and_applies_it(harness):
@@ -201,6 +225,7 @@ def test_ensure_user_file_creates_a_template_that_changes_nothing(qapp, tmp_path
     assert jsonc.loads(text) == {}
     assert harness.styles == ("default", "github-dark")
     assert not harness.word_wrap
+    assert harness.code_folding == (".json", ".jsonl", ".jsonc")
     assert harness.messages == []
     # It lists every style there is to choose from, each name in one piece.
     lines = [line.removeprefix("  //").strip() for line in text.splitlines()]
@@ -209,6 +234,7 @@ def test_ensure_user_file_creates_a_template_that_changes_nothing(qapp, tmp_path
     assert listed.split(", ") == sorted(get_all_styles())
     # And it shows each setting itself, ready to uncomment.
     assert '// "theme": { "light": "default", "dark": "github-dark" }' in text
+    assert '// "code_folding": [".json", ".jsonl", ".jsonc"],' in text
     assert '// "word_wrap": false' in text
     assert max(len(line) for line in text.splitlines()) <= 80
 

@@ -46,6 +46,7 @@ def default_settings():
 
     highlighter.styles.set(highlighter.LIGHT_STYLE, highlighter.DARK_STYLE)
     editor.word_wrap.set(False)
+    editor.code_folding.set(editor.FOLDING_EXTENSIONS)
 
 
 @pytest.fixture
