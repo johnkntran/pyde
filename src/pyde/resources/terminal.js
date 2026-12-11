@@ -68,6 +68,10 @@ function setTheme(dark) {
   terminal.options.theme = theme;
   document.body.style.background = theme.background;
 }
+// Python sends the theme once the page is ready. Until then the page goes by
+// the system's color scheme, rather than show xterm.js's own black for a
+// moment.
+setTheme(matchMedia("(prefers-color-scheme: dark)").matches);
 
 new QWebChannel(qt.webChannelTransport, (channel) => {
   const pty = channel.objects.pty;
@@ -87,3 +91,8 @@ new QWebChannel(qt.webChannelTransport, (channel) => {
 });
 
 window.addEventListener("focus", () => terminal.focus());
+// Keyboard focus may have come before the page did, as it does when showing
+// the terminal for the first time is what loads it.
+if (document.hasFocus()) {
+  terminal.focus();
+}

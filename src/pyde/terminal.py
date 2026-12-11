@@ -18,7 +18,7 @@ from PySide6.QtCore import (
     Signal,
     Slot,
 )
-from PySide6.QtGui import QGuiApplication, QKeySequence
+from PySide6.QtGui import QGuiApplication, QKeySequence, QPalette, QShowEvent
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QWidget
@@ -129,6 +129,9 @@ class TerminalView(QWebEngineView):
 
     The shell is the user's own login shell unless `use_shell` says otherwise,
     as it does to put the terminal inside a dev container.
+
+    Nothing is loaded or run until the terminal is first shown, so one that is
+    never looked at costs nothing. What it is asked to do before then waits.
     """
 
     # The page has loaded, and a shell is running in it unless the terminal
@@ -146,7 +149,9 @@ class TerminalView(QWebEngineView):
         # its environment, and what to call with its exit status.
         self._task: tuple[list[str], dict[str, str], Callable[[int], None]] | None
         self._task = None
-        # The page's size in rows and columns; None until it has loaded.
+        # Whether the terminal has ever been shown, which is what loads its page.
+        self._shown = False
+        # The page's size in rows and columns; None until it is ready.
         self._size: tuple[int, int] | None = None
         # Whether anything running in the terminal has written to it yet.
         self.has_output = False
@@ -173,7 +178,17 @@ class TerminalView(QWebEngineView):
         channel.registerObject("pty", self._bridge)
         self.page().setWebChannel(channel)
         QGuiApplication.styleHints().colorSchemeChanged.connect(self._send_theme)
-        self.load(QUrl.fromLocalFile(RESOURCES / "terminal.html"))
+
+    def showEvent(self, event: QShowEvent) -> None:
+        """Load the page, the first time the terminal is shown."""
+        if not self._shown:
+            self._shown = True
+            # A web view is white until its page has loaded, which would
+            # flash in a dark window. This is the color behind a file's text.
+            base = self.palette().color(QPalette.ColorRole.Base)
+            self.page().setBackgroundColor(base)
+            self.load(QUrl.fromLocalFile(RESOURCES / "terminal.html"))
+        super().showEvent(event)
 
     @property
     def running(self) -> bool:
@@ -198,7 +213,7 @@ class TerminalView(QWebEngineView):
         """
         self._shell, self._shell_env = argv, env
         self._task = None
-        if clear and self._size is not None:
+        if clear:
             self._send(RESET)
         self._start()
 
@@ -278,6 +293,8 @@ class TerminalView(QWebEngineView):
     def page_ready(self, rows: int, columns: int) -> None:
         self._size = (rows, columns)
         self._send_theme(QGuiApplication.styleHints().colorScheme())
+        # What was written before there was a page to show it.
+        self._send_outbox()
         self._start()
         self.started.emit()
 
@@ -288,6 +305,11 @@ class TerminalView(QWebEngineView):
             self._start()
 
     def resized(self, rows: int, columns: int) -> None:
+        if self._size is None:
+            # The page fits itself to the view a moment before it is ready.
+            # Taking its size from that would have what is started in between
+            # started again by `page_ready`, which brings the size itself.
+            return
         self._size = (rows, columns)
         self._session.resize(rows, columns)
 
@@ -301,7 +323,7 @@ class TerminalView(QWebEngineView):
         if self._shut_down:
             return
         if self._size is None:
-            # The page is still loading, and starts this when it is ready.
+            # The page has yet to load, and starts this when it is ready.
             return
         if self._task is not None:
             argv, env, _ = self._task
@@ -323,13 +345,15 @@ class TerminalView(QWebEngineView):
         self._send(text)
 
     def _send(self, text: str) -> None:
-        """Show text in the terminal, shortly."""
+        """Show text in the terminal, shortly, or once its page has loaded."""
         self._outbox.append(text)
-        if not self._outbox_timer.isActive():
+        if self._size is not None and not self._outbox_timer.isActive():
             self._outbox_timer.start()
 
     def _send_outbox(self) -> None:
         """Pass the gathered output on, pausing the shell if the page is behind."""
+        if not self._outbox:
+            return
         text = "".join(self._outbox)
         self._outbox.clear()
         self._unacknowledged += len(text)

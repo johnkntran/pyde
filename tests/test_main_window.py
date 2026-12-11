@@ -38,6 +38,17 @@ def take_match(window, query):
     QTest.keyClick(window.palette.field, Qt.Key.Key_Return)
 
 
+def typing_in_the_terminal(window):
+    """Whether keyboard focus has reached the text field in the terminal's page."""
+    focused = window.focusWidget()
+    terminal = window.terminal_view
+    return (
+        focused is not None
+        and terminal.isAncestorOf(focused)
+        and focused.inputMethodQuery(Qt.InputMethodQuery.ImEnabled)
+    )
+
+
 def answer_unsaved_changes(monkeypatch, button):
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: button)
 
@@ -76,6 +87,15 @@ def test_the_panel_at_the_bottom_has_tabs_for_the_terminal_and_the_search(window
     assert panel.widget(1) is window.search_panel
     # The terminal is the one in front to begin with.
     assert panel.currentWidget() is window.terminal_view
+
+
+def test_a_new_window_hides_the_panel_and_starts_no_terminal(window, wait_until):
+    show(window, wait_until)
+
+    assert not window.panel_dock.isVisible()
+    # No page has been asked for, and without one there is no shell.
+    assert window.terminal_view.page().requestedUrl().isEmpty()
+    assert not window.terminal_view.running
 
 
 def test_a_window_too_big_for_its_screen_opens_shrunk_to_fit_it(window, wait_until):
@@ -122,17 +142,18 @@ def test_every_default_key_is_valid(window):
 
 def test_pressing_the_default_key_toggles_the_terminal(window, wait_until):
     show(window, wait_until)
-    assert window.panel_dock.isVisible()
-
-    press(window, "ctrl+`")
     assert not window.panel_dock.isVisible()
 
     press(window, "ctrl+`")
     assert window.panel_dock.isVisible()
 
+    press(window, "ctrl+`")
+    assert not window.panel_dock.isVisible()
+
 
 def test_the_terminal_key_works_while_the_web_view_has_focus(window, wait_until):
     show(window, wait_until)
+    run(window, "view.toggleTerminal")
     window.terminal_view.setFocus()
     wait_until(lambda: window.focusWidget() is not None)
 
@@ -147,10 +168,10 @@ def test_the_keybindings_file_rebinds_a_command(qapp, tmp_path, wait_until):
     show(window, wait_until)
 
     press(window, "ctrl+`")
-    assert window.panel_dock.isVisible()
+    assert not window.panel_dock.isVisible()
 
     press(window, "cmd+j")
-    assert not window.panel_dock.isVisible()
+    assert window.panel_dock.isVisible()
 
     window.close()
 
@@ -782,28 +803,34 @@ def test_toggling_the_terminal_moves_keyboard_focus_with_it(window, file, wait_u
     terminal = window.terminal_view
 
     press(window, "ctrl+`")
-    assert not window.panel_dock.isVisible()
-    assert editor.hasFocus()
-
-    press(window, "ctrl+`")
     assert window.panel_dock.isVisible()
     focused = window.focusWidget()
     assert focused is terminal or terminal.isAncestorOf(focused)
+
+    press(window, "ctrl+`")
+    assert not window.panel_dock.isVisible()
+    assert editor.hasFocus()
+
+
+def test_showing_the_terminal_for_the_first_time_starts_it_ready_to_type_in(
+    window, wait_until
+):
+    show(window, wait_until)
+
+    press(window, "ctrl+`")
+
+    wait_until(lambda: window.terminal_view.running, timeout=30)
+    wait_until(lambda: typing_in_the_terminal(window))
 
 
 def test_keys_a_web_page_would_keep_still_run_commands_from_the_terminal(
     window, wait_until
 ):
     show(window, wait_until)
+    run(window, "view.toggleTerminal")
     wait_until(lambda: window.terminal_view.running, timeout=30)
     window.terminal_view.focus_terminal()
-
-    def typing_in_the_page():
-        """Whether keyboard focus has reached the text field in the page."""
-        focused = window.focusWidget()
-        return focused and focused.inputMethodQuery(Qt.InputMethodQuery.ImEnabled)
-
-    wait_until(typing_in_the_page)
+    wait_until(lambda: typing_in_the_terminal(window))
     ran = []
     for command_id in ("view.toggleFileTree", "view.collapseFolders"):
         window.commands[command_id].action.triggered.connect(
@@ -832,6 +859,7 @@ def test_a_window_closed_while_its_terminal_was_loading_gets_no_shell(
     loaded = []
     window.terminal_view.started.connect(lambda: loaded.append(True))
     window.show()
+    run(window, "view.toggleTerminal")
 
     window.close()
     wait_until(lambda: loaded, timeout=30)
@@ -841,6 +869,7 @@ def test_a_window_closed_while_its_terminal_was_loading_gets_no_shell(
 
 def test_closing_the_window_ends_the_terminals_shell(window, wait_until):
     show(window, wait_until)
+    run(window, "view.toggleTerminal")
     wait_until(lambda: window.terminal_view.running, timeout=30)
 
     window.close()
@@ -1432,7 +1461,6 @@ def choose_result(window, row):
 def test_find_in_files_shows_the_search_ready_to_type(window, haystack, wait_until):
     window.open_folder(haystack)
     show(window, wait_until)
-    press(window, "ctrl+`")
     assert not window.panel_dock.isVisible()
 
     press(window, "cmd+shift+f")
@@ -1440,6 +1468,8 @@ def test_find_in_files_shows_the_search_ready_to_type(window, haystack, wait_unt
     assert window.panel_dock.isVisible()
     assert window.panel.currentWidget() is window.search_panel
     assert window.search_panel.field.hasFocus()
+    # The terminal, behind the search, has still not been asked for.
+    assert window.terminal_view.page().requestedUrl().isEmpty()
 
 
 def test_find_in_files_starts_from_the_selected_text(window, haystack):
@@ -1485,6 +1515,19 @@ def test_the_terminal_key_brings_the_terminal_in_front_of_the_search(
 
     press(window, "ctrl+`")
     assert not window.panel_dock.isVisible()
+
+
+def test_choosing_the_terminals_tab_in_the_panel_starts_it_too(
+    window, haystack, wait_until
+):
+    window.open_folder(haystack)
+    show(window, wait_until)
+    run(window, "edit.findInFiles")
+    tabs = window.panel.tabBar()
+
+    QTest.mouseClick(tabs, Qt.MouseButton.LeftButton, pos=tabs.tabRect(0).center())
+
+    wait_until(lambda: window.terminal_view.running, timeout=30)
 
 
 def test_choosing_a_search_result_opens_the_file_with_the_text_selected(
@@ -1593,6 +1636,7 @@ def test_opening_another_folder_drops_the_search_results(
 def test_starting_a_dev_container_brings_the_terminal_to_the_front(
     window, project, fake_docker, wait_until
 ):
+    show(window, wait_until)
     window.open_folder(project)
     run(window, "edit.findInFiles")
     assert window.panel.currentWidget() is window.search_panel

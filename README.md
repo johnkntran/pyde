@@ -46,7 +46,8 @@ forgotten, or that has none.
 ## Terminal
 
 Press ``ctrl+` `` to show the terminal and type in it, and again to hide it
-and return to your file. It runs your login shell, so the tools on your usual
+and return to your file. It is hidden when Pyde opens, and its shell starts the
+first time you show it. It runs your login shell, so the tools on your usual
 path are available, and it starts in the folder you have open. Opening another
 folder restarts the shell there.
 
