@@ -152,6 +152,35 @@ at them all. The commands are in the **Selection** menu.
 
 The keys in these two sections work only while you are typing in a file.
 
+## Code folding
+
+In a JSON file (`.json`, `.jsonl`, `.jsonc`), a line with lines below it that
+are indented further has an arrow beside its number. Click the arrow to fold
+those lines away, which leaves the line ending in three dots, and click it
+again to bring them back. The commands are in the **View** menu, and work on
+the file you are typing in.
+
+- Press `cmd+option+[` (**Fold**) to fold the lines under the cursor's line.
+  If it has none, or they are folded already, the lines it is itself among
+  fold instead, so pressing again folds one level further out each time.
+  Press `cmd+option+]` (**Unfold**) on a folded line to unfold it.
+- Press `cmd+k cmd+0` (**Fold All**) to fold every level at once. Unfolding a
+  line then shows the lines under it with their own still folded, which makes
+  a quick way down into a big file. `cmd+k cmd+j` (**Unfold All**) shows
+  everything again.
+- Folding goes by indentation, not by brackets. The lines under a line are
+  those below it that are indented further, with any blank lines among them.
+  The line that closes a bracket is indented no further, so it stays in view.
+- The arrow keys pass over folded lines. A selection that runs across them
+  takes them in, so they are copied, cut, and deleted with the rest of it.
+- Lines unfold by themselves when the cursor is put among them, as when Find
+  or Find in Files finds text there, and when they are edited, as Replace All
+  and Undo can do.
+- Folding changes how a file looks, not the file. Nothing is saved of it, so
+  a file opens with all its lines showing.
+- To fold other kinds of file, list them under `code_folding` in the
+  [settings](#settings).
+
 ## Dev containers
 
 When the folder you open has a `.devcontainer/devcontainer.json` (or a
@@ -197,6 +226,8 @@ you save it.
 {
   // Which Pygments style colors the code, in light mode and in dark mode.
   "theme": { "light": "xcode", "dark": "monokai" },
+  // Which kinds of file have lines that fold.
+  "code_folding": [".json", ".jsonl", ".jsonc", ".py"],
   // Whether long lines wrap.
   "word_wrap": true
 }
@@ -210,6 +241,11 @@ you save it.
 - Only the code's colors change. The background, the rest of the window, and
   the terminal keep their own colors, so a style made for a dark background
   is hard to read in light mode, and the other way around.
+- `code_folding` lists the kinds of file whose lines fold; see
+  [Code folding](#code-folding). Each is the end of a file's name, starting
+  with a dot, such as `".py"` or `".d.ts"`, and capitals make no difference.
+  Left out, it is `[".json", ".jsonl", ".jsonc"]`. With `[]`, no file's lines
+  fold.
 - With `"word_wrap": true`, a line too long to fit across the editor carries
   on along the rows below it. The gutter shows the line's number beside its
   first row only, and is blank beside the rest. Left out, or `false`, long

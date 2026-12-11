@@ -6,7 +6,16 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-from PySide6.QtCore import QMimeData, QObject, QRect, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QMimeData,
+    QObject,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import (
     QDragEnterEvent,
     QFontDatabase,
@@ -18,7 +27,10 @@ from PySide6.QtGui import (
     QPainter,
     QPaintEvent,
     QPalette,
+    QPen,
+    QPolygonF,
     QResizeEvent,
+    QTextBlock,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
@@ -31,11 +43,15 @@ INDENT_WIDTH = 4
 FONT_SIZE = 13
 # Space between the line numbers and the edges of their gutter.
 GUTTER_PADDING = 8
+# The files whose lines fold, unless the settings say otherwise: those whose
+# names end in one of these.
+FOLDING_EXTENSIONS = (".json", ".jsonl", ".jsonc")
 
 # Qt puts this character, not "\n", between the lines of a multi-line selection.
 PARAGRAPH_SEPARATOR = "\u2029"
 
 _KEEP_ANCHOR = QTextCursor.MoveMode.KeepAnchor
+_MOVE_ANCHOR = QTextCursor.MoveMode.MoveAnchor
 _MOVE = QTextCursor.MoveOperation
 _STANDARD_KEY = QKeySequence.StandardKey
 
@@ -60,6 +76,32 @@ class _WordWrap(QObject):
 
 
 word_wrap = _WordWrap()
+
+
+class _CodeFolding(QObject):
+    """Which files have lines that fold away under the line above them: those
+    whose names end in one of these extensions.
+
+    Every editor shares this, and looks at its file's name again when it
+    changes.
+    """
+
+    changed = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.extensions = FOLDING_EXTENSIONS
+
+    def set(self, extensions: tuple[str, ...]) -> None:
+        if extensions != self.extensions:
+            self.extensions = extensions
+            self.changed.emit()
+
+    def covers(self, path: Path | None) -> bool:
+        return path is not None and path.name.lower().endswith(self.extensions)
+
+
+code_folding = _CodeFolding()
 
 
 def dropped_paths(data: QMimeData) -> list[Path]:
@@ -105,6 +147,14 @@ def _spanning(first: QTextCursor, second: QTextCursor) -> QTextCursor:
     return both
 
 
+def _indentation(line: str) -> int | None:
+    """How many columns a line is indented by, or None if it is blank."""
+    text = line.lstrip()
+    if not text:
+        return None
+    return len(line[: len(line) - len(text)].expandtabs(INDENT_WIDTH))
+
+
 def _runs(numbers: list[int]) -> list[tuple[int, int]]:
     """The first and last of each run of neighbors among some sorted numbers."""
     runs: list[tuple[int, int]] = []
@@ -129,6 +179,10 @@ class _LineNumberArea(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:
         self._editor.paint_line_numbers(event)
 
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if not self._editor.click_fold_arrow(event.position()):
+            super().mousePressEvent(event)
+
 
 class CodeEditor(QPlainTextEdit):
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -144,6 +198,24 @@ class CodeEditor(QPlainTextEdit):
         # The cursors there are besides the one Qt gives a text widget. That
         # one is the last to have been placed: it blinks, and is kept in view.
         self._extra_cursors: list[QTextCursor] = []
+        # Whether this file's lines fold, which goes by its name.
+        self.folding = False
+        # The folds. Each selects from the start of a line to the end of the
+        # last of the lines folded away under it. Qt moves a cursor along
+        # with its text, so a fold stays on its lines while others are edited.
+        # The hidden lines are all those that the folds make them, so that
+        # no edit can leave a line hidden with nothing to unfold it.
+        self._folds: list[QTextCursor] = []
+        # Where the text that an edit is changing starts and ends, until the
+        # edit is done.
+        self._changed: tuple[int, int] | None = None
+        # How many lines the text had when it was last edited.
+        self._line_count = 1
+        # Where the cursor was before the key now being pressed, for as long
+        # as that key has not changed the text.
+        self._moving_from: int | None = None
+        # Whether changes are being made that are to be undone together.
+        self._in_undo_step = False
 
         font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         font.setPointSize(FONT_SIZE)
@@ -159,6 +231,11 @@ class CodeEditor(QPlainTextEdit):
         self.updateRequest.connect(self._scroll_line_numbers)
         self._update_left_margin()
 
+        code_folding.changed.connect(self._follow_code_folding)
+        self.document().contentsChange.connect(self._note_change)
+        self.document().contentsChanged.connect(self._mend_folds)
+        self.cursorPositionChanged.connect(self._keep_cursor_in_view)
+
     @property
     def title(self) -> str:
         return self.path.name if self.path else "Untitled"
@@ -171,9 +248,11 @@ class CodeEditor(QPlainTextEdit):
         """
         text = self._read(path)
         self.clear_extra_cursors()
+        self._folds = []
         self.setPlainText(text)
         self.path = path
         self._highlight_for_path()
+        self._follow_code_folding()
 
     def reload(self) -> None:
         """Show the file's text as it now is, after something else changed it.
@@ -215,6 +294,7 @@ class CodeEditor(QPlainTextEdit):
         self.document().setModified(False)
         if renamed:
             self._highlight_for_path()
+            self._follow_code_folding()
 
     def select(self, line: int, column: int, length: int) -> None:
         """Select part of a line, and scroll so that it shows.
@@ -257,34 +337,65 @@ class CodeEditor(QPlainTextEdit):
 
     def line_number_area_width(self) -> int:
         digits = max(2, len(str(self.blockCount())))
-        return 2 * GUTTER_PADDING + digits * self.fontMetrics().horizontalAdvance("9")
+        numbers = digits * self.fontMetrics().horizontalAdvance("9")
+        # In a file whose lines fold, the arrows that fold them take the
+        # place of the space to the right of the numbers.
+        right = self._fold_arrow_width() if self.folding else GUTTER_PADDING
+        return GUTTER_PADDING + numbers + right
+
+    def _fold_arrow_width(self) -> int:
+        return self.fontMetrics().height()
 
     def paint_line_numbers(self, event: QPaintEvent) -> None:
         painter = QPainter(self._line_numbers)
         palette = self.palette()
         painter.fillRect(event.rect(), palette.color(QPalette.ColorRole.Window))
-        painter.setPen(palette.color(QPalette.ColorRole.PlaceholderText))
+        painter.setPen(QPen(palette.color(QPalette.ColorRole.PlaceholderText), 1.5))
         painter.setFont(self.font())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        width = self._line_numbers.width() - GUTTER_PADDING
+        arrows = self._fold_arrow_width() if self.folding else 0
+        width = self._line_numbers.width() - (arrows or GUTTER_PADDING)
         line_height = self.fontMetrics().height()
+        for block, top, bottom in self._lines_in_view():
+            if bottom < event.rect().top() or top > event.rect().bottom():
+                continue
+            # A line that wraps is numbered on its first row only. The
+            # gutter is left blank beside the rows it carries on along.
+            number = str(block.blockNumber() + 1)
+            painter.drawText(
+                0, round(top), width, line_height, Qt.AlignmentFlag.AlignRight, number
+            )
+            folded = self._is_folded(block)
+            if self.folding and (folded or self._can_fold(block)):
+                # An arrow that points down at the lines that would fold, or
+                # once they are folded, across at where they were.
+                reach = line_height / 5
+                tips = [(-reach, -reach / 2), (0, reach / 2), (reach, -reach / 2)]
+                if folded:
+                    tips = [(y, x) for x, y in tips]
+                middle = QPointF(width + arrows / 2, top + line_height / 2)
+                painter.drawPolyline(
+                    QPolygonF([middle + QPointF(x, y) for x, y in tips])
+                )
+
+    def _lines_in_view(self) -> Iterator[tuple[QTextBlock, float, float]]:
+        """Each line that shows, with how far down the editor its top and its
+        bottom are."""
+        document = self.document()
         block = self.firstVisibleBlock()
         top = self.blockBoundingGeometry(block).translated(self.contentOffset()).top()
-        while block.isValid() and top <= event.rect().bottom():
-            bottom = top + self.blockBoundingRect(block).height()
-            if block.isVisible() and bottom >= event.rect().top():
-                # A line that wraps is numbered on its first row only. The
-                # gutter is left blank beside the rows it carries on along.
-                number = str(block.blockNumber() + 1)
-                painter.drawText(
-                    0,
-                    round(top),
-                    width,
-                    line_height,
-                    Qt.AlignmentFlag.AlignRight,
-                    number,
-                )
-            block, top = block.next(), bottom
+        height = self.viewport().height()
+        while block.isValid() and top <= height:
+            if block.isVisible():
+                bottom = top + self.blockBoundingRect(block).height()
+                yield block, top, bottom
+                top = bottom
+            # On to the next line that shows, however many hidden ones are in
+            # between. Qt keeps count of the rows above each line, and a
+            # hidden line has no rows.
+            row = block.firstLineNumber() + block.lineCount()
+            block = document.findBlockByLineNumber(row)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
@@ -314,6 +425,318 @@ class CodeEditor(QPlainTextEdit):
         top = self.firstVisibleBlock()
         self.setLineWrapMode(mode.WidgetWidth if word_wrap.enabled else mode.NoWrap)
         self.verticalScrollBar().setValue(top.firstLineNumber())
+
+    # Code folding
+
+    def fold(self) -> None:
+        """Fold away the lines under the cursor's line. If it has none, or
+        they are folded already, fold the lines that it is itself among."""
+        block = self.textCursor().block()
+        while self.folding and block.isValid():
+            if not self._is_folded(block) and self._fold_under(block):
+                return
+            block = self._line_over(block)
+
+    def unfold(self) -> None:
+        """Show again the lines folded away under the cursor's line."""
+        self._unfold_under(self.textCursor().block())
+
+    def fold_all(self) -> None:
+        """Fold away the lines under every line that has any. Unfolding one
+        then shows the lines under it with their own still folded."""
+        if not self.folding:
+            return
+        regions = []
+        # The lines that the next might be under, each indented further than
+        # the one before, and the last line that was not blank.
+        over: list[tuple[int, QTextBlock]] = []
+        last = block = self.document().firstBlock()
+        while block.isValid():
+            depth = _indentation(block.text())
+            if depth is not None:
+                # This line ends what is under every line indented as far.
+                while over and over[-1][0] >= depth:
+                    line = over.pop()[1]
+                    if line != last:
+                        regions.append((line, last))
+                over.append((depth, block))
+                last = block
+            block = block.next()
+        regions += [(line, last) for _depth, line in over if line != last]
+        self.unfold_all()
+        self._fold(regions)
+
+    def unfold_all(self) -> None:
+        self._unfold(lambda fold: True)
+
+    def click_fold_arrow(self, place: QPointF) -> bool:
+        """Fold the lines under the line whose arrow was clicked, or unfold
+        them. Returns whether the click, which is somewhere in the gutter, was
+        where the arrows are."""
+        arrows = self._line_numbers.width() - self._fold_arrow_width()
+        if not self.folding or place.x() < arrows:
+            return False
+        for block, top, bottom in self._lines_in_view():
+            if top <= place.y() < bottom:
+                if self._is_folded(block):
+                    self._unfold_under(block)
+                else:
+                    self._fold_under(block)
+                break
+        return True
+
+    def _follow_code_folding(self) -> None:
+        """Have this file's lines fold, or not, as the settings say for a file
+        of its name."""
+        self.folding = code_folding.covers(self.path)
+        if not self.folding:
+            self.unfold_all()
+        self._update_left_margin()
+        self._line_numbers.update()
+
+    def _lines_under(self, line: QTextBlock) -> Iterator[QTextBlock]:
+        """The lines that fold away under a line: those below it that are
+        indented further than it is, as far as the first that is not. The
+        blank lines among them fold too, but are left out here."""
+        depth = _indentation(line.text())
+        block = line.next()
+        while depth is not None and block.isValid():
+            indent = _indentation(block.text())
+            if indent is not None:
+                if indent <= depth:
+                    return
+                yield block
+            block = block.next()
+
+    def _can_fold(self, line: QTextBlock) -> bool:
+        return next(self._lines_under(line), None) is not None
+
+    @staticmethod
+    def _is_folded(line: QTextBlock) -> bool:
+        """Whether a line that shows has lines folded away under it."""
+        below = line.next()
+        return below.isValid() and not below.isVisible()
+
+    def _line_over(self, line: QTextBlock) -> QTextBlock:
+        """The line that a line is under: the nearest above it that is
+        indented less, or for a blank line, that is not blank. It is not a
+        valid one if there is none."""
+        depth = _indentation(line.text())
+        block = line.previous()
+        while block.isValid():
+            indent = _indentation(block.text())
+            if indent is not None and (depth is None or indent < depth):
+                break
+            block = block.previous()
+        return block
+
+    def _fold_under(self, line: QTextBlock) -> bool:
+        """Fold away the lines under a line. Returns whether it has any."""
+        under = list(self._lines_under(line))
+        if under:
+            self._fold([(line, under[-1])])
+        return bool(under)
+
+    def _fold(self, regions: list[tuple[QTextBlock, QTextBlock]]) -> None:
+        """Fold away the lines under each of some lines, which are given with
+        the last of the lines under them."""
+        if not regions:
+            return
+        folds = []
+        for line, last in regions:
+            fold = QTextCursor(line)
+            fold.setPosition(last.position() + last.length() - 1, _KEEP_ANCHOR)
+            # Text put in right after the last line is not folded with it.
+            fold.setKeepPositionOnInsert(True)
+            folds.append(fold)
+        self._folds += folds
+        self._show_lines_of(folds)
+        # A cursor among the lines now hidden has to leave them. The one Qt
+        # knows of goes to the end of the line they are folded under, and
+        # any other goes away.
+        lead = self.textCursor()
+        if not all(map(self._shows, [lead, *self._extra_cursors])):
+            if not self._shows(lead):
+                lead.setPosition(self._past_fold(lead.position(), forward=False))
+            self._set_cursors([lead, *filter(self._shows, self._extra_cursors)])
+
+    def _unfold_under(self, line: QTextBlock) -> None:
+        document = self.document()
+        self._unfold(lambda fold: document.findBlock(fold.selectionStart()) == line)
+
+    def _unfold(self, chosen: Callable[[QTextCursor], bool]) -> None:
+        """Do away with the folds that a test picks out, and show the lines
+        they hid, but for those that another fold hides as well."""
+        opened, kept = [], []
+        for fold in self._folds:
+            (opened if chosen(fold) else kept).append(fold)
+        if opened:
+            self._folds = kept
+            self._show_lines_of(opened)
+
+    def _hidden_by(self, fold: QTextCursor) -> tuple[int, int]:
+        """Where the text that a fold hides starts and ends: at the line
+        below its first, and at the end of its last. The start is past the
+        end once an edit has left the fold with no lines to hide."""
+        line = self.document().findBlock(fold.selectionStart())
+        return line.position() + line.length(), fold.selectionEnd()
+
+    def _show_lines_of(self, folds: list[QTextCursor]) -> None:
+        self._show_lines(
+            min(map(QTextCursor.selectionStart, folds)),
+            max(map(QTextCursor.selectionEnd, folds)),
+        )
+
+    def _show_lines(self, start: int, end: int) -> None:
+        """Show or hide each line of part of the text, as the folds have it."""
+        document = self.document()
+        hidden = sorted(
+            (first, last)
+            for first, last in map(self._hidden_by, self._folds)
+            if first <= end and start <= last
+        )
+        top = self.firstVisibleBlock()
+        block = document.findBlock(start)
+        # How far the hidden text runs on, and how many of the folds that
+        # was worked out from.
+        reach, passed, changed = -1, 0, False
+        while block.isValid() and block.position() <= end:
+            while passed < len(hidden) and hidden[passed][0] <= block.position():
+                reach = max(reach, hidden[passed][1])
+                passed += 1
+            visible = block.position() > reach
+            if block.isVisible() != visible:
+                block.setVisible(visible)
+                # Qt goes by how many rows each line takes up, which for a
+                # hidden line is none. It counts a line's rows again when it
+                # next lays the line out.
+                rows = max(1, block.layout().lineCount()) if visible else 0
+                block.setLineCount(rows)
+                changed = True
+            block = block.next()
+        if changed:
+            # Have Qt draw the text again, and scroll only as far as there
+            # are now rows to show.
+            layout = document.documentLayout()
+            layout.requestUpdate()
+            layout.documentSizeChanged.emit(layout.documentSize())
+            # The line at the top of the view stays there, however many lines
+            # now show above it. If it is hidden, the next to show takes its
+            # place.
+            self.verticalScrollBar().setValue(top.firstLineNumber())
+            self._line_numbers.update()
+
+    def _shows(self, cursor: QTextCursor) -> bool:
+        """Whether both ends of a cursor's selection are in lines that show."""
+        document = self.document()
+        ends = (cursor.anchor(), cursor.position())
+        return all(document.findBlock(end).isVisible() for end in ends)
+
+    def _reveal_cursors(self) -> None:
+        """Unfold whatever hides a cursor, or either end of its selection."""
+        if self._in_undo_step or not self._folds:
+            # In an undo step, the cursors are not yet where it is to leave
+            # them.
+            return
+        document = self.document()
+        hidden = [cursor for cursor in self.cursors() if not self._shows(cursor)]
+        # Where the lines they are in start. A fold hides a line whole, even
+        # one that an edit has left it ending part of the way along.
+        lines = {
+            document.findBlock(end).position()
+            for cursor in hidden
+            for end in (cursor.anchor(), cursor.position())
+        }
+
+        def hides_one(fold: QTextCursor) -> bool:
+            first, last = self._hidden_by(fold)
+            return any(first <= line <= last for line in lines)
+
+        if hidden:
+            self._unfold(hides_one)
+
+    def _past_fold(self, position: int, forward: bool) -> int | None:
+        """Where a place among hidden lines comes out of them: at the start
+        of the line after them, going forward, and going back, at the end of
+        the line they are folded under. None if they run on to the end of the
+        text. A place in a line that shows is where it is already."""
+        document = self.document()
+        block = document.findBlock(position)
+        if block.isVisible():
+            return position
+        # Qt keeps count of the rows above each line. A hidden line has no
+        # rows, so the count for it is the row that the next line to show
+        # starts on.
+        row = block.firstLineNumber()
+        block = document.findBlockByLineNumber(row if forward else row - 1)
+        if not block.isValid():
+            return None
+        return block.position() + (0 if forward else block.length() - 1)
+
+    def _keep_cursor_in_view(self) -> None:
+        """Keep the cursor out of lines that are folded away.
+
+        A key that moves it in among them takes it on out of their other
+        side, as there is nothing there to move through. Anything else that
+        puts it among them, as finding text there does, unfolds them.
+        """
+        cursor = self.textCursor()
+        start = self._moving_from
+        past = None
+        if start is not None and not cursor.block().isVisible():
+            # Qt has taken it as far as the last of the hidden lines.
+            past = self._past_fold(cursor.position(), cursor.position() > start)
+        if past is None:
+            self._reveal_cursors()
+        else:
+            cursor.setPosition(
+                past, _KEEP_ANCHOR if cursor.hasSelection() else _MOVE_ANCHOR
+            )
+            self.setTextCursor(cursor)
+
+    def _note_change(self, position: int, _removed: int, added: int) -> None:
+        self._changed = (position, position + added)
+        self._moving_from = None
+
+    def _mend_folds(self) -> None:
+        """Put the folds right once an edit is done.
+
+        An edit to lines that are folded away unfolds them, so that what it
+        did shows. Undo and Replace All make such edits, and Qt may then put
+        the cursor in those lines without saying that it has moved.
+        """
+        if self.folding:
+            # Which lines have lines under them to fold may have changed.
+            self._line_numbers.update()
+        document = self.document()
+        changed, self._changed = self._changed, None
+        line_count, self._line_count = self._line_count, document.blockCount()
+        if changed is None or not self._folds:
+            return
+        # Qt counts the end of the text as changed when all of it is replaced.
+        start, end = (min(place, document.characterCount() - 1) for place in changed)
+        first, last = document.findBlock(start), document.findBlock(end)
+        if line_count == self._line_count and first == last and first.isVisible():
+            # Typing within a line that shows leaves every line where it was.
+            return
+
+        def spent_or_edited(fold: QTextCursor) -> bool:
+            """Whether a fold has no lines left to hide, or the edit changed
+            the text that it hides."""
+            hidden_from, hidden_to = self._hidden_by(fold)
+            line = document.findBlock(hidden_to)
+            return (
+                hidden_to < hidden_from
+                # A fold ends where a line does, until its last line is added
+                # to or cut short. A change that starts right there, such as
+                # the next line being cut, leaves the hidden text as it was.
+                or hidden_to != line.position() + line.length() - 1
+                or (start < hidden_to and hidden_from <= end)
+            )
+
+        self._unfold(spent_or_edited)
+        self._show_lines(start, end)
+        self._reveal_cursors()
 
     # Keys
 
@@ -345,14 +768,27 @@ class CodeEditor(QPlainTextEdit):
     def _press(self, event: QKeyEvent) -> None:
         """Do what a key does at the one cursor Qt knows of."""
         key = event.key()
-        if self.isReadOnly() or not _is_plain(event):
-            super().keyPressEvent(event)
-        elif key == Qt.Key.Key_Tab:
-            self._indent_to_next_stop()
-        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self._insert_indented_newline()
-        else:
-            super().keyPressEvent(event)
+        # For `_keep_cursor_in_view`, which is told of it if the key moves
+        # the cursor.
+        self._moving_from = self.textCursor().position()
+        try:
+            if self._folds and key in (Qt.Key.Key_PageUp, Qt.Key.Key_PageDown):
+                # Qt pages by stepping a cursor from line to line, through
+                # the hidden ones too unless the cursor is one that passes
+                # over them.
+                cursor = self.textCursor()
+                cursor.setVisualNavigation(True)
+                self.setTextCursor(cursor)
+            if self.isReadOnly() or not _is_plain(event):
+                super().keyPressEvent(event)
+            elif key == Qt.Key.Key_Tab:
+                self._indent_to_next_stop()
+            elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._insert_indented_newline()
+            else:
+                super().keyPressEvent(event)
+        finally:
+            self._moving_from = None
 
     # Indentation
 
@@ -397,13 +833,19 @@ class CodeEditor(QPlainTextEdit):
         Qt notes where its cursor is as the step starts, and undoing the step
         puts the cursor back there, provided that the first change of the step
         is made somewhere else.
+
+        The changes may leave a cursor in a line that is folded away, for
+        whatever makes them to move from there. If it does not, it is to call
+        `_reveal_cursors` afterward, as `_set_cursors` does.
         """
         cursor = self.textCursor()
         cursor.beginEditBlock()
+        self._in_undo_step = True
         try:
             yield
         finally:
             cursor.endEditBlock()
+            self._in_undo_step = False
 
     # Lines
 
@@ -655,6 +1097,7 @@ class CodeEditor(QPlainTextEdit):
                 apart.append(cursor)
         self._extra_cursors = [cursor for cursor in apart if cursor is not lead]
         self.setTextCursor(lead)
+        self._reveal_cursors()
         self._show_extra_cursors()
 
     def _show_extra_cursors(self) -> None:
@@ -676,11 +1119,44 @@ class CodeEditor(QPlainTextEdit):
 
     def paintEvent(self, event: QPaintEvent) -> None:
         super().paintEvent(event)
-        if self._extra_cursors:
-            painter = QPainter(self.viewport())
-            color = self.palette().color(QPalette.ColorRole.Text)
-            for cursor in self._extra_cursors:
-                painter.fillRect(self.cursorRect(cursor), color)
+        if not (self._extra_cursors or self._folds):
+            return
+        painter = QPainter(self.viewport())
+        palette = self.palette()
+        for cursor in self._extra_cursors:
+            painter.fillRect(
+                self.cursorRect(cursor), palette.color(QPalette.ColorRole.Text)
+            )
+        if self._folds:
+            self._paint_fold_marks(painter)
+
+    def _paint_fold_marks(self, painter: QPainter) -> None:
+        """Draw three dots in a box after each line that has lines folded
+        away under it, where the first of them would have started."""
+        color = self.palette().color(QPalette.ColorRole.PlaceholderText)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        space = self.fontMetrics().horizontalAdvance(" ")
+        end = QTextCursor(self.document())
+        for block, _top, _bottom in self._lines_in_view():
+            if not self._is_folded(block):
+                continue
+            end.setPosition(block.position() + block.length() - 1)
+            line_end = QRectF(self.cursorRect(end))
+            inset = line_end.height() / 6
+            box = QRectF(
+                line_end.right() + space,
+                line_end.top() + inset,
+                3 * space,
+                line_end.height() - 2 * inset,
+            )
+            painter.setPen(color)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(box, inset, inset)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            for dot in (-1, 0, 1):
+                middle = box.center() + QPointF(dot * 0.8 * space, 0)
+                painter.drawEllipse(middle, inset / 2, inset / 2)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:

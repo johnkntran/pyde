@@ -1124,6 +1124,101 @@ def test_toggling_word_wrap_waits_for_unsaved_settings_to_be_saved(window):
     )
 
 
+# Code folding
+
+
+@pytest.fixture
+def package(tmp_path):
+    path = tmp_path / "package.json"
+    path.write_text('{\n  "scripts": {\n    "test": "pytest"\n  }\n}\n')
+    return path
+
+
+def folded_lines(editor):
+    """The numbers of the lines that are folded away, counted from 1."""
+    document = editor.document()
+    return [
+        number + 1
+        for number in range(document.blockCount())
+        if not document.findBlockByNumber(number).isVisible()
+    ]
+
+
+def test_the_fold_keys_fold_and_unfold_the_file_being_typed_in(
+    window, package, wait_until
+):
+    editor = window.open_file(package)
+    show(window, wait_until)
+    wait_until(editor.hasFocus)
+    QTest.keyClick(editor, Qt.Key.Key_Down)
+    QTest.keyClick(editor, Qt.Key.Key_Down)
+
+    press(editor, "cmd+alt+[")
+    assert folded_lines(editor) == [3]
+    assert editor.textCursor().blockNumber() == 1
+    press(editor, "cmd+alt+]")
+    assert folded_lines(editor) == []
+
+    press(editor, "cmd+k cmd+0")
+    assert folded_lines(editor) == [2, 3, 4]
+    press(editor, "cmd+k cmd+j")
+    assert folded_lines(editor) == []
+
+
+def test_fold_all_from_the_palette_folds_the_file_that_was_being_typed_in(
+    window, package, wait_until
+):
+    editor = window.open_file(package)
+    show(window, wait_until)
+    wait_until(editor.hasFocus)
+
+    run(window, "view.commandPalette")
+    take_match(window, "Fold All")
+
+    assert folded_lines(editor) == [2, 3, 4]
+    assert editor.hasFocus()
+
+
+def test_folding_a_kind_of_file_that_the_settings_do_not_list_explains_itself(
+    window, file, wait_until
+):
+    editor = window.open_file(file)
+    show(window, wait_until)
+    wait_until(editor.hasFocus)
+
+    for command in ("view.fold", "view.unfold", "view.foldAll", "view.unfoldAll"):
+        window.statusBar().clearMessage()
+        run(window, command)
+
+        assert window.statusBar().currentMessage() == (
+            "This kind of file is not among those that code_folding lists"
+            " in the settings"
+        )
+
+
+def test_the_code_folding_setting_applies_to_the_files_that_are_open(
+    window, package, tmp_path, wait_until
+):
+    code = tmp_path / "script.py"
+    code.write_text("def main():\n    return 1\n")
+    script = window.open_file(code)
+    editor = window.open_file(package)
+    editor.fold_all()
+    assert folded_lines(editor) == [2, 3, 4]
+    assert not script.folding
+
+    run(window, "preferences.openSettings")
+    window.current_editor().setPlainText('{"code_folding": [".py"]}')
+    window.save()
+
+    wait_until(lambda: script.folding)
+    assert not editor.folding
+    assert folded_lines(editor) == []
+    assert window.statusBar().currentMessage() == "Settings reloaded"
+    # The settings file is itself one of the kind that no longer folds.
+    assert not window.current_editor().folding
+
+
 def test_a_mistake_in_the_settings_file_shows_in_the_status_bar(qapp, tmp_path):
     (tmp_path / "settings.json").write_text('{"theme": {"dark": "no-such-style"}}')
 
