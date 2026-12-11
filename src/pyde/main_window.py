@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pyde import __version__
+from pyde import __version__, shell_command
 from pyde.commands import CommandRegistry
 from pyde.devcontainer.config import (
     ConfigError,
@@ -357,6 +357,15 @@ class MainWindow(QMainWindow):
                 self.open_default_keybindings,
             ),
         )
+        # Only the macOS app has a launcher for the command to run.
+        if shell_command.launcher():
+            preferences.addAction(
+                self.commands.register(
+                    "preferences.installShellCommand",
+                    "Install 'pyde' Command in PATH",
+                    lambda: shell_command.install(self, self._report),
+                )
+            )
         # macOS moves actions with these roles into the application menu, and
         # hides the menu they came from once it is empty. The settings one
         # takes the place macOS reserves for an app's settings.
@@ -402,6 +411,18 @@ class MainWindow(QMainWindow):
             self.open_folder(path)
         else:
             self.open_file(path)
+
+    def open_on_request(self, path: Path) -> None:
+        """Open what the `pyde` command was given, and come to the front.
+
+        The folder that is already open is left as it is: opening it again
+        would restart its terminal and leave its dev container.
+        """
+        if path.resolve() != self.folder:
+            self.open_path(path)
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.raise_()
+        self.activateWindow()
 
     def open_folder(self, folder: Path) -> None:
         self._leave_container()

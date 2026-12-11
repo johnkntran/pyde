@@ -18,6 +18,28 @@ Security → Open Anyway, or clear the quarantine flag:
 xattr -dr com.apple.quarantine /Applications/Pyde.app
 ```
 
+### The `pyde` command
+
+To open Pyde from a terminal, choose **Install 'pyde' Command in PATH** from
+the Pyde menu. It links the command into `/usr/local/bin`, and macOS asks for
+your password if that folder needs one. After that:
+
+```sh
+pyde                  # open Pyde
+pyde .                # open the folder you are in
+pyde path/to/folder   # open that folder
+pyde path/to/file     # open that file in a tab
+```
+
+The command returns at once, without waiting for Pyde to quit. Pyde has one
+window, so if it is already running, the command uses that window: a file
+opens in another tab, and a folder takes the place of the one that was open,
+as it does when you drop one on the window. Asking for the folder that is
+already open only brings the window to the front.
+
+The command starts the copy of Pyde that installed it, so install it again
+if you move Pyde. To remove it, delete `/usr/local/bin/pyde`.
+
 ### Windows
 
 Download the latest `.zip` from the same page, unzip it, and run `Pyde.exe`
@@ -33,6 +55,9 @@ What differs from macOS:
   lines are the exception, as they work only in a file: ctrl+d still ends a
   shell's input.
 - Settings are kept in `%APPDATA%\Pyde`.
+- There is no `pyde` command to install. Add the `Pyde` folder to your `Path`
+  to have one. It takes the same arguments, but each use starts another
+  Pyde, even if one is already running.
 - Dev containers are untested.
 
 ## Command Palette

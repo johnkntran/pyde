@@ -279,6 +279,35 @@ def test_open_path_tells_folders_from_files(window, file, tmp_path):
     assert tab_titles(window) == ["notes.txt"]
 
 
+def test_a_request_to_open_a_folder_or_a_file_opens_it(window, file, tmp_path):
+    window.open_on_request(tmp_path)
+    window.open_on_request(file)
+
+    assert window.folder == tmp_path
+    assert tab_titles(window) == ["notes.txt"]
+
+
+def test_a_request_for_the_folder_already_open_leaves_it_as_it_is(
+    window, tmp_path, monkeypatch
+):
+    window.open_folder(tmp_path)
+    reopened = []
+    monkeypatch.setattr(window, "open_folder", reopened.append)
+
+    window.open_on_request(tmp_path)
+
+    assert reopened == []
+
+
+def test_a_request_brings_a_minimized_window_back(window, file, wait_until):
+    window.showMinimized()
+    wait_until(window.isMinimized)
+
+    window.open_on_request(file)
+
+    wait_until(lambda: not window.isMinimized())
+
+
 def test_choosing_a_file_in_the_tree_opens_it_to_type_in(window, file, wait_until):
     show(window, wait_until)
 

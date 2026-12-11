@@ -13,12 +13,13 @@ os.environ["SHELL"] = "/bin/sh"
 
 @pytest.fixture(scope="session")
 def qapp():
-    # QtWebEngine has to be imported before the QApplication is created.
     from PySide6.QtWidgets import QApplication
 
-    import pyde.main_window  # noqa: F401
+    # Importing this also imports QtWebEngine, which has to happen before the
+    # QApplication is created.
+    from pyde.app import Application
 
-    return QApplication.instance() or QApplication([])
+    return QApplication.instance() or Application([])
 
 
 @pytest.fixture(autouse=True)

@@ -3,6 +3,9 @@ import sys
 from importlib.metadata import version
 
 from pygments.util import ClassNotFound
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QFileOpenEvent
+from PySide6.QtWidgets import QApplication
 
 import pyde.app
 
@@ -37,6 +40,17 @@ def test_the_app_starts_with_a_folder_or_a_file_to_open(tmp_path):
         result = run_pyde("--smoke-test", str(path))
 
         assert result.returncode == 0, result.stderr
+
+
+def test_what_macos_asks_pyde_to_open_is_passed_on(qapp, tmp_path):
+    asked = []
+    qapp.open_requested.connect(asked.append)
+
+    for path in (tmp_path, tmp_path / "notes.txt"):
+        QApplication.sendEvent(qapp, QFileOpenEvent(QUrl.fromLocalFile(path)))
+
+    assert asked == [tmp_path, tmp_path / "notes.txt"]
+    qapp.open_requested.disconnect(asked.append)
 
 
 def test_the_smoke_test_finds_nothing_missing_from_a_complete_install():
