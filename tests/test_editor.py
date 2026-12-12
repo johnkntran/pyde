@@ -1015,6 +1015,110 @@ def test_a_read_only_file_is_not_changed_by_the_editing_keys(editor):
     assert editor.toPlainText() == "one\ntwo"
 
 
+# The ends of a line
+
+
+@pytest.fixture
+def no_command_key(monkeypatch):
+    """A keyboard like the ones Windows has."""
+    monkeypatch.setattr("sys.platform", "win32")
+
+
+def test_alt_and_an_arrow_go_to_the_ends_of_the_line(editor, no_command_key):
+    editor.setPlainText("one two\nthree four")
+    put_cursor(editor, len("one two\nthree"))
+
+    press(editor, Qt.Key.Key_Left, ALT)
+    assert cursors(editor) == [len("one two\n")]
+
+    press(editor, Qt.Key.Key_Right, ALT)
+    assert cursors(editor) == [len("one two\nthree four")]
+
+
+def test_alt_shift_and_an_arrow_select_to_the_ends_of_the_line(editor, no_command_key):
+    editor.setPlainText("one two\nthree four")
+    middle = len("one two\nthree")
+    put_cursor(editor, middle)
+
+    press(editor, Qt.Key.Key_Left, ALT | SHIFT)
+    assert cursors(editor) == [(middle, len("one two\n"))]
+
+    # The selection still starts where the cursor first was.
+    press(editor, Qt.Key.Key_Right, ALT | SHIFT)
+    assert cursors(editor) == [(middle, len("one two\nthree four"))]
+
+
+def test_alt_and_an_arrow_take_each_cursor_to_the_end_of_its_own_line(
+    editor, no_command_key
+):
+    editor.setPlainText("one two\nthree four")
+    place_cursors(editor, 1, len("one two\nth"))
+
+    press(editor, Qt.Key.Key_Right, ALT)
+    assert cursors(editor) == [len("one two"), len("one two\nthree four")]
+
+    press(editor, Qt.Key.Key_Left, ALT | SHIFT)
+    QTest.keyClicks(editor, "x")
+    assert editor.toPlainText() == "x\nx"
+
+    # Cursors in one line end up in the same place, so become one.
+    editor.setPlainText("one two")
+    place_cursors(editor, 1, 5)
+    press(editor, Qt.Key.Key_Left, ALT)
+    assert cursors(editor) == [0]
+
+
+def test_alt_and_an_arrow_go_to_the_ends_of_a_row_of_a_wrapped_line(
+    editor, no_command_key, wait_until
+):
+    word_wrap.set(True)
+    editor.setPlainText("word " * 200)
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: rows(editor, 1) > 2)
+    row = editor.document().firstBlock().layout().lineAt(1)
+    put_cursor(editor, row.textStart() + 2)
+
+    press(editor, Qt.Key.Key_Left, ALT)
+    assert cursors(editor) == [row.textStart()]
+
+    # The space that a row breaks at belongs to it, and the cursor stops
+    # before that.
+    press(editor, Qt.Key.Key_Right, ALT)
+    assert cursors(editor) == [row.textStart() + row.textLength() - 1]
+
+
+def test_other_modifiers_with_alt_and_an_arrow_are_left_to_qt(editor, no_command_key):
+    editor.setPlainText("one two three")
+    put_cursor(editor, len("one two"))
+
+    # With Control too it is the key that some keyboards call AltGr, which
+    # is for typing characters.
+    press(editor, Qt.Key.Key_Left, ALT | CONTROL)
+    press(editor, Qt.Key.Key_Right, ALT | CONTROL | SHIFT)
+
+    assert cursors(editor) == [len("one two")]
+
+
+def test_alt_and_an_arrow_are_left_to_qt_on_a_mac_and_in_a_read_only_file(
+    editor, monkeypatch
+):
+    editor.setPlainText("one two three")
+    put_cursor(editor, len("one two three"))
+
+    # A Mac moves by a word.
+    monkeypatch.setattr("sys.platform", "darwin")
+    press(editor, Qt.Key.Key_Left, ALT)
+    assert cursors(editor) != [0]
+
+    # Nothing shows where the cursor is in a file that is not to be edited.
+    monkeypatch.setattr("sys.platform", "win32")
+    editor.setReadOnly(True)
+    put_cursor(editor, len("one two three"))
+    press(editor, Qt.Key.Key_Left, ALT)
+    assert cursors(editor) == [len("one two three")]
+
+
 # Moving lines
 
 
