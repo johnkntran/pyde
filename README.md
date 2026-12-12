@@ -93,7 +93,9 @@ keys move through the matches, and Return opens the one that is selected.
   linters write a place in a file.
 - Press `ctrl+g` (**Go to Line…**, in the Edit menu) to go to a line of the
   file you are in. It opens the same list with the colon typed for you: type
-  the line, and press Return.
+  the line, and press Return. The key works while you are in a file or in
+  the file tree. In the terminal it is left to the shell, which has uses of
+  its own for it.
 - A line past the end of the file goes to the last one.
 
 The status bar shows where the cursor is in the file, as a line and a column,

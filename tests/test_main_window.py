@@ -1417,7 +1417,8 @@ def test_go_to_line_goes_to_a_line_of_the_current_file(window, ten_lines, wait_u
     editor = window.open_file(ten_lines / "lines.txt")
     show(window, wait_until)
 
-    press(window, window.commands["edit.goToLine"].default_key)
+    wait_until(editor.hasFocus)
+    press(editor, window.commands["edit.goToLine"].default_key)
     assert window.palette.isVisible()
     assert window.palette.field.text() == ":"
     assert listed(window) == ["Type a line of lines.txt to go to, from 1 to 11"]
@@ -1441,6 +1442,30 @@ def test_the_key_for_go_to_line_is_one_that_find_next_has_not_taken(window):
     assert to_key_sequence(keys["edit.goToLine"]) != to_key_sequence(
         keys["edit.findNext"]
     )
+
+
+def test_the_key_for_go_to_line_works_from_the_file_tree_too(
+    window, ten_lines, wait_until
+):
+    window.open_folder(ten_lines)
+    show(window, wait_until)
+    # A click on a file in the tree shows it, and leaves keyboard focus there.
+    click_in_tree(window, wait_until, "lines.txt")
+    assert window.file_tree.hasFocus()
+
+    press(window.file_tree, window.commands["edit.goToLine"].default_key)
+    take_match(window, "6")
+
+    editor = window.current_editor()
+    assert editor.place() == (6, 1)
+    assert editor.hasFocus()
+
+
+def test_the_key_for_go_to_line_is_left_to_whatever_runs_in_the_terminal(window):
+    key = to_key_sequence(window.commands["edit.goToLine"].default_key)[0]
+
+    # A shell cancels a search with ctrl+g, among other uses of it.
+    assert not window.terminal_view._is_shortcut(key)
 
 
 def test_go_to_line_needs_no_folder_to_be_open(window, ten_lines):

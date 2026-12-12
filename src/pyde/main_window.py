@@ -261,7 +261,7 @@ class MainWindow(QMainWindow):
             ("file.saveAs", "Save As…", self.save_as, "cmd+shift+s"),
             ("file.closeTab", "Close Tab", self.close_tab, "cmd+w"),
         )
-        self._add_menu(
+        edit = self._add_menu(
             "Edit",
             ("edit.find", "Find", self._in_raw(find.show_find), "cmd+f"),
             ("edit.replace", "Replace", self._in_raw(find.show_replace), "cmd+alt+f"),
@@ -273,15 +273,21 @@ class MainWindow(QMainWindow):
                 "cmd+shift+g",
             ),
             ("edit.findInFiles", "Find in Files", self.find_in_files, "cmd+shift+f"),
-            (
-                "edit.goToLine",
-                "Go to Line…",
-                self.go_to_line,
-                # Where a key written with cmd is one with Control, ctrl+g is
-                # Find Next's.
-                "ctrl+g" if sys.platform == "darwin" else "alt+g",
-            ),
         )
+        # Programs in a terminal have their own use for this key: a shell
+        # cancels a search with it. So it is the command's only while
+        # keyboard focus is in a file or in the file tree.
+        go_to_line = self.commands.register(
+            "edit.goToLine",
+            "Go to Line…",
+            self.go_to_line,
+            # Where a key written with cmd is one with Control, ctrl+g is
+            # Find Next's.
+            "ctrl+g" if sys.platform == "darwin" else "alt+g",
+            scope=self._splitter,
+        )
+        self.file_tree.addAction(go_to_line)
+        edit.addAction(go_to_line)
         typing = self._while_typing
         self._add_menu(
             "Selection",
