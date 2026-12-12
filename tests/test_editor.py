@@ -1034,6 +1034,10 @@ def test_alt_and_an_arrow_go_to_the_ends_of_the_line(editor, no_command_key):
     press(editor, Qt.Key.Key_Right, ALT)
     assert cursors(editor) == [len("one two\nthree four")]
 
+    # An arrow on the numeric keypad is as good.
+    press(editor, Qt.Key.Key_Left, ALT | Qt.KeyboardModifier.KeypadModifier)
+    assert cursors(editor) == [len("one two\n")]
+
 
 def test_alt_shift_and_an_arrow_select_to_the_ends_of_the_line(editor, no_command_key):
     editor.setPlainText("one two\nthree four")

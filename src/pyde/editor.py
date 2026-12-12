@@ -136,6 +136,14 @@ _LINE_ENDS = {
     Qt.Key.Key_Left: _MOVE.StartOfLine,
     Qt.Key.Key_Right: _MOVE.EndOfLine,
 }
+# The modifiers that make something else of Alt with an arrow. Shift is not
+# one, as it selects, and nor is the mark of a key on the numeric keypad.
+# Alt with Control is the key that some keyboards call AltGr.
+_NOT_WITH_ALT = (
+    Qt.KeyboardModifier.ControlModifier
+    | Qt.KeyboardModifier.MetaModifier
+    | Qt.KeyboardModifier.GroupSwitchModifier
+)
 
 
 def _line_end_move(
@@ -151,13 +159,17 @@ def _line_end_move(
     """
     if sys.platform == "darwin":
         return None
-    # The arrows on the numeric keypad count too.
-    modifiers = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
-    shift = Qt.KeyboardModifier.ShiftModifier
     operation = _LINE_ENDS.get(event.key())
-    if operation is None or modifiers & ~shift != Qt.KeyboardModifier.AltModifier:
+    # The modifiers are looked for one by one, not compared once the others
+    # are taken off with `~`. On Windows that takes Alt off as well: one of
+    # Qt's modifier values is negative there, which Python's flags do not
+    # expect.
+    modifiers = event.modifiers()
+    alt = modifiers & Qt.KeyboardModifier.AltModifier
+    if operation is None or not alt or modifiers & _NOT_WITH_ALT:
         return None
-    return operation, _KEEP_ANCHOR if modifiers & shift else _MOVE_ANCHOR
+    selecting = modifiers & Qt.KeyboardModifier.ShiftModifier
+    return operation, _KEEP_ANCHOR if selecting else _MOVE_ANCHOR
 
 
 def _is_word_character(character: str) -> bool:
