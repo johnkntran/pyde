@@ -1,15 +1,16 @@
 """Application startup."""
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 from pygments.styles import get_style_by_name
 from pygments.util import ClassNotFound
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEvent, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
-from pyde import __version__
+from pyde import __version__, shell_command
 from pyde.highlighter import DARK_STYLE, LIGHT_STYLE, lexer_for
 
 # Importing the window also imports QtWebEngine, which Qt requires to happen
@@ -20,6 +21,23 @@ SMOKE_TEST_TIMEOUT_MS = 30_000
 SMOKE_TEST_POLL_MS = 100
 # One file name for each of the Pygments lexer modules worth checking.
 SMOKE_TEST_FILE_NAMES = ("a.py", "a.json", "a.toml", "a.html", "a.md", "Dockerfile")
+
+
+class Application(QApplication):
+    """The application, which macOS can ask to open a folder or a file.
+
+    It asks with an event, not with an argument to the program, since Pyde
+    may be running already. That is how the `pyde` command hands over what
+    it was given.
+    """
+
+    open_requested = Signal(Path)
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.FileOpen:
+            self.open_requested.emit(Path(event.file()))
+            return True
+        return super().event(event)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -36,11 +54,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    app = QApplication(sys.argv[:1])
+    app = Application(sys.argv[:1])
     app.setApplicationName("Pyde")
     app.setApplicationVersion(__version__)
 
     window = MainWindow()
+    app.open_requested.connect(window.open_on_request)
     if args.path:
         window.open_path(args.path)
     if args.smoke_test:
@@ -55,9 +74,14 @@ def _run_smoke_test(app: QApplication, window: MainWindow) -> None:
     Those are the parts loaded by name at run time, which PyInstaller cannot
     see when it decides what to bundle: Pygments' lexers and styles, and the
     terminal, which needs the web engine's helper process, the xterm.js files,
-    and a shell on a pseudo-terminal that Pyde can read from.
+    and a shell on a pseudo-terminal that Pyde can read from. The macOS app
+    also carries the script behind the `pyde` command, which PyInstaller
+    leaves runnable only if it was when the app was built.
     """
     problems = _highlighting_problems()
+    launcher = shell_command.launcher()
+    if launcher is not None and not os.access(launcher, os.X_OK):
+        problems.append("the script behind the pyde command cannot be run")
 
     def finish(terminal_works: bool) -> None:
         if not terminal_works:

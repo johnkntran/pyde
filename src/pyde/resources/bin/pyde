@@ -1,0 +1,17 @@
+#!/bin/sh
+# The `pyde` command of the macOS app: opens Pyde, or folders and files in it.
+#
+# Pyde installs the command by linking to this file from /usr/local/bin, so
+# the app it opens is the one this file is inside, wherever that app is.
+script=$(realpath "$0")
+app="${script%.app/*}.app"
+
+case "${1-}" in
+  # An option, such as --version, is for the program itself to answer.
+  -*) exec "$app/Contents/MacOS/Pyde" "$@" ;;
+esac
+
+# `open` starts Pyde if it is not running, has it open each path, and returns
+# without waiting for it. Run directly, the program would hold the terminal
+# until it quit, and would be a second Pyde if one was already running.
+exec open -a "$app" "$@"

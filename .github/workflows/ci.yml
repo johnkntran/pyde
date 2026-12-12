@@ -33,6 +33,9 @@ jobs:
       - run: scripts/build_dmg.sh
       - name: Smoke-test the packaged app
         run: dist/Pyde.app/Contents/MacOS/Pyde --smoke-test
+      - name: Check the packaged pyde command
+        # The script finds the app it is inside, and has it answer.
+        run: test "$(dist/Pyde.app/Contents/Resources/pyde/resources/bin/pyde --version)" = "pyde $(uv version --short)"
       - uses: actions/upload-artifact@v7
         with:
           name: dmg
