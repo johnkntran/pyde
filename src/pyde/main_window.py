@@ -9,12 +9,14 @@ from PySide6.QtGui import (
     QCloseEvent,
     QDragEnterEvent,
     QDropEvent,
+    QGuiApplication,
     QShowEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QDockWidget,
     QFileDialog,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMenu,
@@ -28,7 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pyde import __version__, shell_command
+from pyde import __version__, file_operations, shell_command
 from pyde.commands import CommandRegistry
 from pyde.devcontainer.config import (
     ConfigError,
@@ -126,6 +128,7 @@ class MainWindow(QMainWindow):
             lambda path: self.open_file(path, focus=False)
         )
         self.file_tree.file_activated.connect(self.open_file)
+        self.file_tree.menu_requested.connect(self._show_tree_menu)
         self.file_tree_dock = self._add_dock(
             "Files", "files", self.file_tree, Qt.DockWidgetArea.LeftDockWidgetArea
         )
@@ -347,6 +350,36 @@ class MainWindow(QMainWindow):
                 "cmd+k cmd+j",
             ),
         )
+        # The file tree's own commands, which are in the menu that a
+        # right-click on it brings up. Their keys, for anyone who gives them
+        # some, work while keyboard focus is in the tree.
+        in_tree = self._in_tree
+        for command in (
+            ("fileTree.newFile", "New File…", in_tree(self.create_in_tree)),
+            (
+                "fileTree.newFolder",
+                "New Folder…",
+                in_tree(lambda: self.create_in_tree(folder=True)),
+            ),
+            (
+                "fileTree.reveal",
+                f"Reveal in {file_operations.FILE_MANAGER}",
+                in_tree(self.reveal_in_tree),
+            ),
+            ("fileTree.copyPath", "Copy Path", in_tree(self.copy_path_in_tree)),
+            (
+                "fileTree.copyRelativePath",
+                "Copy Relative Path",
+                in_tree(lambda: self.copy_path_in_tree(relative=True)),
+            ),
+            ("fileTree.rename", "Rename…", in_tree(self.rename_in_tree)),
+            (
+                "fileTree.moveToTrash",
+                f"Move to {file_operations.TRASH}",
+                in_tree(self.trash_in_tree),
+            ),
+        ):
+            self.commands.register(*command, scope=self.file_tree)
         preferences = self._add_menu(
             "Preferences",
             ("preferences.openSettings", "Open Settings", self.open_settings, "cmd+,"),
@@ -683,6 +716,135 @@ class MainWindow(QMainWindow):
             self._report(f"Cannot reload {editor.title}: {_reason(error)}")
             return
         editor.parentWidget().refresh()
+
+    # The file tree's menu
+
+    def _show_tree_menu(self, position: QPoint) -> None:
+        """Show the menu of things to do with the file tree's selected entry,
+        or with none selected, with the open folder."""
+        ids = ["fileTree.newFile", "fileTree.newFolder", None]
+        ids += ["fileTree.reveal", "fileTree.copyPath"]
+        if self.file_tree.selected_path() is not None:
+            ids += ["fileTree.copyRelativePath", None]
+            ids += ["fileTree.rename", "fileTree.moveToTrash"]
+        menu = QMenu(self.file_tree)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        for command_id in ids:
+            if command_id is None:
+                menu.addSeparator()
+            else:
+                menu.addAction(self.commands[command_id].action)
+        menu.popup(position)
+
+    def _in_tree(self, action: Callable[[], object]) -> Callable[[], None]:
+        """A command of the file tree's, which has nothing to work on until
+        a folder is open."""
+
+        def run() -> None:
+            if self.folder is None:
+                self._report("Open a folder to use the file tree's commands")
+            else:
+                action()
+
+        return run
+
+    def _ask_for_name(self, title: str, label: str, name: str = "") -> str:
+        """Ask the user to name a file or folder. Nothing means canceled."""
+        name, accepted = QInputDialog.getText(self, title, label, text=name)
+        return name.strip() if accepted else ""
+
+    def create_in_tree(self, folder: bool = False) -> None:
+        """Make a file, or a folder, with a name that the user gives. It goes
+        in the file tree's selected entry if that is a folder, or beside it if
+        it is a file, and with none selected, in the open folder."""
+        entry = self.file_tree.selected_path() or self.folder
+        parent = entry if entry.is_dir() else entry.parent
+        kind = "Folder" if folder else "File"
+        name = self._ask_for_name(
+            f"New {kind}", f"Name for a new {kind.lower()} in {parent.name}:"
+        )
+        if not name:
+            return
+        create = (
+            file_operations.create_folder if folder else file_operations.create_file
+        )
+        try:
+            path = create(parent, name)
+        except OSError as error:
+            self._report(f"Cannot create {name}: {error.strerror}")
+            return
+        self.file_tree.select(path)
+        if not folder:
+            self.open_file(path)
+
+    def rename_in_tree(self) -> None:
+        """Give the file tree's selected entry a name that the user gives."""
+        old = self.file_tree.selected_path()
+        if old is None:
+            self._report("Choose a file or folder in the file tree to rename")
+            return
+        name = self._ask_for_name("Rename", f"New name for {old.name}:", old.name)
+        if not name or name == old.name:
+            return
+        try:
+            new = file_operations.rename(old, name)
+        except (OSError, ValueError) as error:
+            reason = error.strerror if isinstance(error, OSError) else "not a name"
+            self._report(f"Cannot rename {old.name} to {name}: {reason}")
+            return
+        self.file_tree.select(new)
+        # The tabs for it, or for the files in it, carry on with them where
+        # they now are.
+        for editor in self._editors_under(old):
+            try:
+                editor.follow(new / editor.path.relative_to(old))
+            except (OSError, UnicodeDecodeError) as error:
+                self._report(f"Cannot reload {editor.title}: {_reason(error)}")
+            self._label_tab(editor)
+
+    def trash_in_tree(self) -> None:
+        """Move the file tree's selected entry to the Trash."""
+        path = self.file_tree.selected_path()
+        trash = file_operations.TRASH
+        if path is None:
+            self._report(
+                f"Choose a file or folder in the file tree to move to the {trash}"
+            )
+        elif not file_operations.move_to_trash(path):
+            self._report(f"Cannot move {path.name} to the {trash}")
+        else:
+            # The tabs for it, or for the files in it, go too, but for those
+            # with changes that are saved nowhere. They stay, as they do for
+            # a file that anything else deletes.
+            for editor in self._editors_under(path):
+                if not editor.document().isModified():
+                    self.close_tab(editor.parentWidget())
+            self._report(f"Moved {path.name} to the {trash}")
+
+    def reveal_in_tree(self) -> None:
+        """Show the file tree's selected entry in the Finder, or with none
+        selected, the open folder."""
+        file_operations.reveal(self.file_tree.selected_path() or self.folder)
+
+    def copy_path_in_tree(self, relative: bool = False) -> None:
+        """Copy the path of the file tree's selected entry, or with none
+        selected, of the open folder. A relative path is the way to it from
+        the open folder, which is where the terminal starts."""
+        path = self.file_tree.selected_path() or self.folder
+        # Written with forward slashes, a relative path works in a dev
+        # container's shell as well as in any on Windows.
+        text = path.relative_to(self.folder).as_posix() if relative else str(path)
+        QGuiApplication.clipboard().setText(text)
+        self._report(f"Copied {text}")
+
+    def _editors_under(self, path: Path) -> list[CodeEditor]:
+        """The editors whose files are a file, or are in a folder."""
+        return [
+            editor
+            for editor in self.editors()
+            if editor.path is not None
+            and (editor.path == path or path in editor.path.parents)
+        ]
 
     # Tabs and panels
 

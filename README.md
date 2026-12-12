@@ -55,6 +55,8 @@ What differs from macOS:
   lines are the exception, as they work only in a file: ctrl+d still ends a
   shell's input.
 - Settings are kept in `%APPDATA%\Pyde`.
+- In the file tree's menu, **Reveal in Finder** is **Reveal in File
+  Explorer**, and **Move to Trash** is **Move to Recycle Bin**.
 - There is no `pyde` command to install. Add the `Pyde` folder to your `Path`
   to have one. It takes the same arguments, but each use starts another
   Pyde, even if one is already running.
@@ -65,8 +67,8 @@ What differs from macOS:
 Press `cmd+shift+p` to run any command by name. Type a few letters of it,
 such as `wrap` for **Toggle Word Wrap**, move through the matches with the
 arrow keys, and press return. Escape closes the palette. The commands are
-the ones in the menus, so it is also where to find one whose key you have
-forgotten, or that has none.
+the ones in the menus, and in the [file tree](#file-tree)'s menu, so it is
+also where to find one whose key you have forgotten, or that has none.
 
 ## Terminal
 
@@ -75,6 +77,35 @@ and return to your file. It is hidden when Pyde opens, and its shell starts the
 first time you show it. It runs your login shell, so the tools on your usual
 path are available, and it starts in the folder you have open. Opening another
 folder restarts the shell there.
+
+## File tree
+
+The folder you have open shows as a tree at the left of the window. Right-click
+a file or folder in it for a menu of things to do with it:
+
+- **New File…** and **New Folder…** ask for a name, and make it in the folder
+  you clicked, or beside the file you clicked. A new file opens in a tab. A
+  name such as `tests/unit/test_app.py` also makes any of the folders on the
+  way that are missing.
+- **Reveal in Finder** shows it in the Finder, selected.
+- **Copy Path** copies its full path. **Copy Relative Path** copies its path
+  from the folder you have open, which is where the terminal starts, so that
+  one works in the terminal, in a dev container as well.
+- **Rename…** asks for the new name. A tab that has the file open carries on
+  with it under that name, along with any changes you have not saved. So do
+  the tabs for the files in a folder you rename.
+- **Move to Trash** asks nothing first, because the Trash gives back what you
+  take out of it. The tabs for what went close, except any with changes you
+  have not saved: those stay, and saving puts the file back.
+
+Right-click the space below the files to make a file or folder at the top of
+the folder you have open.
+
+The same commands are in the Command Palette, where they are for whatever is
+selected in the tree. None has a key, but you can give one a key in the
+[keyboard shortcuts](#keyboard-shortcuts) file, as in
+`"fileTree.rename": "f2"`. Such a key works while keyboard focus is in the
+tree.
 
 ## Changes made outside Pyde
 

@@ -5,10 +5,12 @@ from pathlib import Path
 from PySide6.QtCore import (
     QDir,
     QModelIndex,
+    QPoint,
     QSortFilterProxyModel,
     Signal,
     SignalInstance,
 )
+from PySide6.QtGui import QContextMenuEvent
 from PySide6.QtWidgets import QFileSystemModel, QTreeView, QWidget
 
 # Clutter that is never worth showing. Other dotfiles stay visible, because
@@ -35,6 +37,9 @@ class FileTree(QTreeView):
     # The user opened a file to work in, by double-clicking it or pressing
     # Return on it.
     file_activated = Signal(Path)
+    # The user right-clicked, for a menu of things to do with the selected
+    # entry: where on the screen to show it.
+    menu_requested = Signal(QPoint)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -61,6 +66,36 @@ class FileTree(QTreeView):
                 self.hideColumn(column)
         root = self._files.setRootPath(str(folder))
         self.setRootIndex(self._sorted.mapFromSource(root))
+
+    def selected_path(self) -> Path | None:
+        """The file or folder that is selected, if one is."""
+        index = self.currentIndex()
+        # Qt makes the first entry the current one when keyboard focus comes
+        # to the tree, without selecting it. Nothing shows that it has, so
+        # that entry is not one the user chose.
+        if self.model() is None or not self.selectionModel().isSelected(index):
+            return None
+        return Path(self._files.filePath(self._sorted.mapToSource(index)))
+
+    def select(self, path: Path) -> None:
+        """Select a file or folder, and show it: the folders it is in are
+        opened, and the tree is scrolled to it."""
+        # Asked for by its path, a file made a moment ago is found at once,
+        # without the wait for the tree to notice it.
+        index = self._sorted.mapFromSource(self._files.index(str(path)))
+        if index.isValid():
+            self.setCurrentIndex(index)
+            self.scrollTo(index)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:
+        # A right-click on an entry selects it. One on the space below the
+        # entries is for the folder as a whole, so it leaves none selected.
+        index = self.indexAt(event.pos())
+        if index.isValid():
+            self.setCurrentIndex(index)
+        elif self.selectionModel() is not None:
+            self.selectionModel().clear()
+        self.menu_requested.emit(event.globalPos())
 
     def _announce(self, index: QModelIndex, signal: SignalInstance) -> None:
         """Pass the path of the file at `index` to `signal`. Folders are passed over."""
