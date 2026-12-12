@@ -1333,6 +1333,58 @@ def test_a_selection_command_run_from_the_menu_bar_needs_a_file_in_focus(
     assert editor.toPlainText() == "more\nword\nword\n"
 
 
+# Commenting lines out
+
+
+def test_the_comment_key_comments_out_the_line_being_typed_in(
+    window, tmp_path, wait_until
+):
+    path = tmp_path / "app.py"
+    path.write_text("x = 1\ny = 2\n")
+    editor = window.open_file(path)
+    show(window, wait_until)
+    wait_until(editor.hasFocus)
+
+    press(editor, "cmd+/")
+    assert editor.toPlainText() == "# x = 1\ny = 2\n"
+    assert tab_titles(window) == ["app.py •"]
+
+    press(editor, "cmd+/")
+    assert editor.toPlainText() == "x = 1\ny = 2\n"
+
+
+def test_toggle_line_comment_says_so_when_the_language_has_no_comments(
+    window, tmp_path, wait_until
+):
+    path = tmp_path / "changes.diff"
+    path.write_text("+added\n")
+    editor = window.open_file(path)
+    show(window, wait_until)
+    wait_until(editor.hasFocus)
+
+    run(window, "view.commandPalette")
+    take_match(window, "toggle line comment")
+
+    assert editor.toPlainText() == "+added\n"
+    assert window.statusBar().currentMessage() == (
+        "Pyde does not know how to write a comment in this file"
+    )
+
+
+def test_the_comment_key_is_typed_as_usual_outside_a_file(window, file, wait_until):
+    window.open_file(file)
+    show(window, wait_until)
+    ran = []
+    window.commands["edit.toggleLineComment"].action.triggered.connect(ran.append)
+
+    run(window, "edit.find")
+    press(window.focusWidget(), "cmd+/")
+
+    assert ran == []
+    # In the terminal the key is the shell's.
+    assert not window.terminal_view._is_shortcut(to_key_sequence("cmd+/")[0])
+
+
 # Go to File
 
 

@@ -267,6 +267,27 @@ at them all. The commands are in the **Selection** menu.
 
 The keys in these two sections work only while you are typing in a file.
 
+## Commenting lines out
+
+Press `cmd+/` (**Toggle Line Comment**, in the Edit menu) to comment out the
+line the cursor is on, or every line that a selection touches. Press it again
+to make them code once more. With several cursors, it is the lines of each.
+
+- The comment mark is the language's own: `#` in Python and YAML, `//` in
+  JavaScript, `--` in SQL. A language whose comments have to be closed, as
+  those of HTML and CSS do, gets a mark at each end of every line:
+  `<!-- like this -->`.
+- Pyde finds the mark by trying the usual ones, to see which the syntax
+  highlighting takes for a comment. So it knows the mark for the languages
+  it colors. A file it has no colors for, such as `.gitignore` or `.env`,
+  gets `#`.
+- The marks line up, as far in as the line that is indented least. Blank
+  lines are left as they are.
+- If only some of the lines are comments already, all of them are commented
+  out, and the next press puts them back as they were.
+- Like the keys of the two sections above, this one works only while you are
+  typing in a file.
+
 ## Code folding
 
 In a JSON file (`.json`, `.jsonl`, `.jsonc`), a line with lines below it that

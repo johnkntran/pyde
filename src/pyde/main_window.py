@@ -289,6 +289,17 @@ class MainWindow(QMainWindow):
         self.file_tree.addAction(go_to_line)
         edit.addAction(go_to_line)
         typing = self._while_typing
+        # It changes the file being typed in, so like the Selection commands
+        # below, its key is left to whatever else has keyboard focus.
+        edit.addAction(
+            self.commands.register(
+                "edit.toggleLineComment",
+                "Toggle Line Comment",
+                typing(self._toggle_line_comment),
+                "cmd+/",
+                scope=self._splitter,
+            )
+        )
         self._add_menu(
             "Selection",
             (
@@ -1102,6 +1113,10 @@ class MainWindow(QMainWindow):
                 action(editor)
 
         return run
+
+    def _toggle_line_comment(self, editor: CodeEditor) -> None:
+        if not editor.toggle_line_comment():
+            self._report("Pyde does not know how to write a comment in this file")
 
     def _folding(self, action: Callable[[CodeEditor], object]) -> Callable[[], None]:
         """A command that folds lines of the file being typed in, or says why
