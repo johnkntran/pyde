@@ -1,5 +1,6 @@
 """The main application window."""
 
+import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -44,9 +45,11 @@ from pyde.file_list import list_files
 from pyde.file_tabs import FileTabs
 from pyde.file_tree import FileTree
 from pyde.find_bar import FindBar
+from pyde.fuzzy import rank
 from pyde.keybindings import Keybindings
 from pyde.notice_bar import NoticeBar
-from pyde.palette import Palette
+from pyde.palette import MAX_MATCHES, Palette
+from pyde.place import split_place
 from pyde.preview import FileView
 from pyde.search_panel import SearchPanel
 from pyde.settings import Settings
@@ -96,11 +99,13 @@ class MainWindow(QMainWindow):
         # two sets, side by side, so that two files can be seen at once. A
         # side shows only while it has tabs, and one that has them is kept at
         # the left, so the window looks split only once a tab is moved across.
+        # Where the cursor is in the current file, at the right of the
+        # status bar.
+        self.place_label = QLabel()
         self._splitter = QSplitter(childrenCollapsible=False)
         for _ in range(2):
             self._splitter.addWidget(self._new_side())
-        # The side in use: the one whose file was last shown or typed in.
-        self.tabs: FileTabs = self._splitter.widget(0)
+        self.tabs = self._splitter.widget(0)
         QApplication.instance().focusChanged.connect(self._focus_moved)
         self._placeholder = QLabel(f"Pyde {__version__}")
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -179,12 +184,23 @@ class MainWindow(QMainWindow):
         self.keybindings.message.connect(self._report)
         self.settings = Settings(self._config_dir / "settings.json", parent=self)
         self.settings.message.connect(self._report)
+        self.statusBar().addPermanentWidget(self.place_label)
         # Shown at the right of the status bar while working in a container.
         self.container_label = QLabel()
         self.container_label.hide()
         self.statusBar().addPermanentWidget(self.container_label)
         self.keybindings.load()
         self.settings.load()
+
+    @property
+    def tabs(self) -> FileTabs:
+        """The side in use: the one whose file was last shown or typed in."""
+        return self._tabs
+
+    @tabs.setter
+    def tabs(self, side: FileTabs) -> None:
+        self._tabs = side
+        self._show_place()
 
     def showEvent(self, event: QShowEvent) -> None:
         # This comes just before the window appears, which is the first
@@ -257,6 +273,14 @@ class MainWindow(QMainWindow):
                 "cmd+shift+g",
             ),
             ("edit.findInFiles", "Find in Files", self.find_in_files, "cmd+shift+f"),
+            (
+                "edit.goToLine",
+                "Go to Line…",
+                self.go_to_line,
+                # Where a key written with cmd is one with Control, ctrl+g is
+                # Find Next's.
+                "ctrl+g" if sys.platform == "darwin" else "alt+g",
+            ),
         )
         typing = self._while_typing
         self._add_menu(
@@ -444,11 +468,19 @@ class MainWindow(QMainWindow):
         return [view.editor for side in self.sides() for view in side.views()]
 
     def open_path(self, path: Path) -> None:
-        """Open a folder in the file tree, or a file in a tab."""
+        """Open a folder in the file tree, or a file in a tab. A file may
+        have a line to go to after it, as in `notes.txt:42`, and a column
+        after that."""
         if path.is_dir():
             self.open_folder(path)
-        else:
-            self.open_file(path)
+            return
+        line = column = None
+        if not path.exists():
+            name, line, column = split_place(str(path))
+            path = Path(name)
+        editor = self.open_file(path)
+        if editor is not None and line is not None:
+            self._go_to_place(editor, line, column or 1)
 
     def open_on_request(self, path: Path) -> None:
         """Open what the `pyde` command was given, and come to the front.
@@ -512,16 +544,72 @@ class MainWindow(QMainWindow):
             self.open_folder(Path(chosen))
 
     def go_to_file(self) -> None:
-        """Pick one of the open folder's files by typing part of its name."""
-        folder = self.folder
-        if folder is None:
+        """Pick one of the open folder's files by typing part of its name,
+        with a line to go to after it if wanted, as in `edit:42`."""
+        if self.folder is None:
             self._report("Open a folder to use Go to File")
-            return
+        else:
+            self._go_to("")
+
+    def go_to_line(self) -> None:
+        """Go to a line of the current file, by typing its number."""
+        if self.current_editor() is None:
+            self._report("Open a file to go to a line in it")
+        else:
+            self._go_to(":")
+
+    def _go_to(self, text: str) -> None:
+        """Open the palette for going to a file, a line of it, or both, with
+        some text typed already.
+
+        What is typed is the name of a file, then a colon and a line, then a
+        colon and a column, each of which may be left out. With no file
+        named, the line is one of the current file.
+        """
+        folder = self.folder
+        files = list_files(folder) if folder is not None else []
+
+        def names_a_file(typed: str) -> bool:
+            return not typed or bool(split_place(typed)[0])
+
+        def matches(typed: str) -> list[str]:
+            name, line, column = split_place(typed)
+            editor = self.current_editor()
+            if names_a_file(typed):
+                return rank(name, files, MAX_MATCHES)
+            if editor is None:
+                return []
+            if line is None:
+                lines = editor.blockCount()
+                return [f"Type a line of {editor.title} to go to, from 1 to {lines}"]
+            place = f"line {line}, column {column}" if column else f"line {line}"
+            return [f"Go to {place} of {editor.title}"]
+
+        def choose(item: str) -> None:
+            typed = self.palette.field.text()
+            _name, line, column = split_place(typed)
+            if names_a_file(typed):
+                editor = self.open_file(folder / item)
+            else:
+                editor = self.current_editor()
+            if editor is not None and line is not None:
+                self._go_to_place(editor, line, column or 1)
+
         self.palette.open(
-            list_files(folder),
-            lambda relative_path: self.open_file(folder / relative_path),
-            placeholder="Go to file",
+            matches,
+            choose,
+            placeholder="Go to file (add :42 for a line of it)",
+            text=text,
         )
+
+    def _go_to_place(self, editor: CodeEditor, line: int, column: int) -> None:
+        """Put the cursor at a line and column of an open file, and keyboard
+        focus with it."""
+        self._show(editor.parentWidget())
+        if self.current_view().previewing:
+            self.set_previewing(False)
+        editor.go_to(line, column)
+        editor.setFocus()
 
     def show_commands(self) -> None:
         """Pick a command by typing part of its name, and run it."""
@@ -857,6 +945,7 @@ class MainWindow(QMainWindow):
             lambda _modified: self._label_tab(editor)
         )
         editor.file_changed.connect(lambda: self._file_changed(editor))
+        editor.cursorPositionChanged.connect(self._show_place)
         self._label_tab(editor)
         self._show(view, focus)
 
@@ -914,6 +1003,7 @@ class MainWindow(QMainWindow):
         side = FileTabs()
         side.hide()
         side.currentChanged.connect(self._arrange_sides)
+        side.currentChanged.connect(self._show_place)
         side.tabCloseRequested.connect(lambda index: self.close_tab(side.widget(index)))
         side.tabBarClicked.connect(lambda _index: self._use_side(side))
         side.view_picker.activated.connect(
@@ -976,6 +1066,7 @@ class MainWindow(QMainWindow):
         view.set_previewing(previewing)
         view.currentWidget().setFocus()
         self.tabs.update_view_picker()
+        self._show_place()
 
     def toggle_preview(self) -> None:
         view = self.current_view()
@@ -1067,6 +1158,16 @@ class MainWindow(QMainWindow):
         """Hide the panel along the bottom, and return to the file."""
         self.panel_dock.hide()
         self._focus_file()
+
+    def _show_place(self) -> None:
+        """Say in the status bar where the cursor is in the current file,
+        while it is the file's text that shows."""
+        view = self.current_view()
+        showing = view is not None and not view.previewing
+        if showing:
+            line, column = view.editor.place()
+            self.place_label.setText(f"Line {line}, Column {column}")
+        self.place_label.setVisible(showing)
 
     def _focus_file(self) -> None:
         """Put keyboard focus back in the current file, if there is one."""

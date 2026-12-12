@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 
 import pytest
@@ -52,6 +53,92 @@ def test_pyde_run_from_source_has_no_launcher_to_install():
 
 def test_the_launcher_script_can_be_run():
     assert os.access(shell_command._LAUNCHER, os.X_OK)
+
+
+@pytest.fixture
+def pyde(tmp_path, monkeypatch):
+    """Run the launcher script from inside a stand-in Pyde.app, in a folder
+    of the test's. Returns what `open` was then run with, as a list of its
+    arguments for each time."""
+    app = tmp_path / "Pyde.app"
+    script = app / "Contents" / "Resources" / "pyde"
+    script.parent.mkdir(parents=True)
+    script.write_bytes(shell_command._LAUNCHER.read_bytes())
+    script.chmod(0o755)
+    # A stand-in for `open`, which writes down its arguments, one to a line.
+    bin = tmp_path / "bin"
+    bin.mkdir()
+    log = tmp_path / "opened.log"
+    (bin / "open").write_text(
+        f'#!/bin/sh\nfor argument; do printf "%s\\n" "$argument"; done >> "{log}"\n'
+        f'echo --- >> "{log}"\n'
+    )
+    (bin / "open").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin}{os.pathsep}{os.environ['PATH']}")
+    folder = tmp_path / "work"
+    folder.mkdir()
+
+    def pyde(*arguments):
+        log.write_text("")
+        subprocess.run([script, *arguments], cwd=folder, check=True, timeout=30)
+        runs = log.read_text().split("---\n")[:-1]
+        # Each began with which app to open.
+        assert all(run.startswith(f"-a\n{app.resolve()}\n") for run in runs)
+        return [run.splitlines()[2:] for run in runs]
+
+    pyde.folder = folder.resolve()
+    return pyde
+
+
+def address(path):
+    """The address the launcher sends a path to Pyde as."""
+    return f"pyde://open/{str(path).encode().hex()}"
+
+
+def test_the_command_alone_opens_pyde(pyde):
+    assert pyde() == [[]]
+
+
+def test_the_command_has_pyde_open_the_folders_and_files_it_is_given(pyde):
+    (pyde.folder / "notes.txt").write_text("")
+
+    assert pyde(".", "notes.txt", "/tmp") == [[".", "notes.txt", "/tmp"]]
+
+
+def test_a_file_with_a_line_after_it_is_sent_as_an_address(pyde):
+    (pyde.folder / "notes.txt").write_text("")
+
+    assert pyde("notes.txt:42") == [[address(pyde.folder / "notes.txt:42")]]
+    assert pyde("notes.txt:42:7") == [[address(pyde.folder / "notes.txt:42:7")]]
+    assert pyde("/tmp/notes.txt:42") == [[address("/tmp/notes.txt:42")]]
+
+
+def test_an_address_can_carry_any_name_a_file_can_have(pyde):
+    name = "my caf\N{LATIN SMALL LETTER E WITH ACUTE} & 100% #1?.txt:3"
+
+    (sent,) = pyde(name)
+
+    assert sent == [address(pyde.folder / name)]
+    # Which Pyde reads back as it was.
+    encoded = sent[0].removeprefix("pyde://open/")
+    assert bytes.fromhex(encoded).decode() == str(pyde.folder / name)
+
+
+def test_files_with_lines_and_files_without_are_each_sent_their_own_way(pyde):
+    assert pyde("a.txt:1", "b.txt", "c.txt:3:2", ".") == [
+        [address(pyde.folder / "a.txt:1")],
+        [address(pyde.folder / "c.txt:3:2")],
+        ["b.txt", "."],
+    ]
+
+
+def test_a_number_is_a_line_only_after_a_colon_and_a_name_that_is_no_file(pyde):
+    (pyde.folder / "2024").mkdir()
+    (pyde.folder / "odd:7").write_text("")
+
+    assert pyde("2024", "odd:7", "notes.txt:", "notes.txt:x") == [
+        ["2024", "odd:7", "notes.txt:", "notes.txt:x"]
+    ]
 
 
 def test_installing_links_the_command_to_the_launcher(script, link, install):

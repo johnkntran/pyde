@@ -177,6 +177,33 @@ def test_reopening_starts_from_an_empty_query(harness):
     assert harness.listed() == ["other.txt"]
 
 
+def test_what_to_list_can_be_worked_out_from_what_is_typed(harness):
+    chosen = []
+    harness.palette.open(
+        lambda typed: [f"line {typed[1:]}"] if typed.startswith(":") else ITEMS,
+        # What was typed is still there to be read when the choice is made.
+        lambda item: chosen.append((item, harness.palette.field.text())),
+    )
+    assert harness.listed() == ITEMS
+
+    harness.type(":42")
+    assert harness.listed() == ["line 42"]
+
+    harness.press(Qt.Key.Key_Return)
+    assert chosen == [("line 42", ":42")]
+
+
+def test_the_field_can_start_with_some_text_in_it(harness):
+    harness.palette.open(
+        lambda typed: [f"typed {typed!r}"], harness.chosen.append, text=":"
+    )
+    assert harness.palette.field.text() == ":"
+    assert harness.listed() == ["typed ':'"]
+
+    harness.type("7")
+    assert harness.listed() == ["typed ':7'"]
+
+
 def test_a_long_list_is_cut_off_and_scrolls(harness):
     harness.open([f"file{number:03}.txt" for number in range(200)])
 

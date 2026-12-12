@@ -32,7 +32,8 @@ class Palette(QFrame):
 
     def __init__(self, window: QWidget) -> None:
         super().__init__(window)
-        self._candidates: Sequence[str] = ()
+        # What to list for the text typed so far, best first.
+        self._matches_for: Callable[[str], Sequence[str]] = lambda text: ()
         self._on_choose: Callable[[str], None] = lambda item: None
         # Where keyboard focus returns to if the palette is dismissed.
         self._focus_before: QWidget | None = None
@@ -55,20 +56,30 @@ class Palette(QFrame):
 
     def open(
         self,
-        candidates: Sequence[str],
+        candidates: Sequence[str] | Callable[[str], Sequence[str]],
         on_choose: Callable[[str], None],
         placeholder: str = "",
+        text: str = "",
     ) -> None:
-        """Offer the candidates, and call `on_choose` with the one picked."""
-        self._candidates = candidates
+        """Offer the candidates, and call `on_choose` with the one picked.
+
+        Candidates given as a list are ranked by how well they match what
+        the user types. A function is asked instead what to list for what is
+        typed, which is still in the field when `on_choose` is called.
+        `text` is what the field starts out with.
+        """
+        if callable(candidates):
+            self._matches_for = candidates
+        else:
+            self._matches_for = lambda query: rank(query, candidates, MAX_MATCHES)
         self._on_choose = on_choose
         if not self.isVisible():
             # Opened again while open, to pick something else, focus is in
             # the palette itself.
             self._focus_before = QApplication.focusWidget()
         self.field.setPlaceholderText(placeholder)
-        self.field.clear()
-        self._show_matches("")
+        self.field.setText(text)
+        self._show_matches(text)
         self.show()
         self.raise_()
         self.field.setFocus()
@@ -99,7 +110,7 @@ class Palette(QFrame):
 
     def _show_matches(self, query: str) -> None:
         self.matches.clear()
-        self.matches.addItems(rank(query, self._candidates, MAX_MATCHES))
+        self.matches.addItems(self._matches_for(query))
         if self.matches.count() == 0:
             placeholder = QListWidgetItem("No matches", self.matches)
             placeholder.setFlags(Qt.ItemFlag.NoItemFlags)

@@ -475,6 +475,21 @@ class CodeEditor(QPlainTextEdit):
         self.setTextCursor(cursor)
         self.centerCursor()
 
+    def go_to(self, line: int, column: int = 1) -> None:
+        """Put the cursor in a line, at a column of it, and scroll so that it
+        shows. Both are counted from 1, in characters, and the nearest place
+        that exists is used."""
+        self.select(max(line, 1), max(column, 1) - 1, 0)
+
+    def place(self) -> tuple[int, int]:
+        """The line the cursor is in, and the column it is at, counted as
+        `go_to` counts them."""
+        cursor = self.textCursor()
+        # Qt counts in UTF-16 units, of which some characters take two.
+        units = cursor.block().text().encode("utf-16-le")
+        before = units[: 2 * cursor.positionInBlock()].decode("utf-16-le")
+        return cursor.blockNumber() + 1, len(before) + 1
+
     def _highlight_for_path(self) -> None:
         """Color the text as the language that the file's name implies."""
         if self._highlighter is not None:
