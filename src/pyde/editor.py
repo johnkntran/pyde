@@ -391,9 +391,22 @@ class CodeEditor(QPlainTextEdit):
         file.write(text)
         if file is not self._file:
             self._watch(file)
+        self.document().setModified(False)
+        self._take_path(path)
+
+    def follow(self, path: Path) -> None:
+        """Carry on with the file at the path it has been moved to. The text
+        stays as it is, unsaved changes and all. Raises as `load` does."""
+        file = WatchedFile(path)
+        self._read(file)
+        self._watch(file)
+        self._take_path(path)
+
+    def _take_path(self, path: Path) -> None:
+        """Note where the file now is. Its name may make it another kind of
+        file."""
         renamed = path != self.path
         self.path = path
-        self.document().setModified(False)
         if renamed:
             self._highlight_for_path()
             self._follow_code_folding()

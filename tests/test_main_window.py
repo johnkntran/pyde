@@ -1,13 +1,20 @@
 import json
 
 import pytest
-from PySide6.QtCore import QMimeData, QPointF, QRect, QSize, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, QSize, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPlainTextEdit
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QInputDialog,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+)
 
-from pyde import jsonc
+from pyde import file_operations, jsonc
 from pyde.keybindings import to_key_sequence
 from pyde.main_window import MainWindow
 
@@ -735,6 +742,416 @@ def test_a_preview_follows_its_file_as_it_changes_on_disk(window, readme, wait_u
 
     wait_until(lambda: preview.toPlainText() == "Renamed")
     assert window.current_view().previewing
+
+
+# The file tree's menu
+
+
+def answer_name(monkeypatch, name):
+    """Have this name given when Pyde asks for one, or with None, have the
+    question canceled. Returns a list that gains each question: its title,
+    what it says, and the name it starts with."""
+    asked = []
+
+    def get_text(parent, title, label, text=""):
+        asked.append((title, label, text))
+        return (name or "", name is not None)
+
+    monkeypatch.setattr(QInputDialog, "getText", get_text)
+    return asked
+
+
+@pytest.fixture
+def workspace(window, two_files):
+    """The window with a folder open: a.txt and b.txt, and a folder `docs`
+    with guide.md in it."""
+    (two_files / "docs").mkdir()
+    (two_files / "docs" / "guide.md").write_text("# Guide\n")
+    window.open_folder(two_files)
+    return window.folder
+
+
+def test_a_new_file_goes_in_the_open_folder_and_opens_in_a_tab(
+    window, workspace, monkeypatch
+):
+    asked = answer_name(monkeypatch, "  new.py ")
+
+    run(window, "fileTree.newFile")
+
+    assert asked == [("New File", "Name for a new file in project:", "")]
+    assert (workspace / "new.py").read_text() == ""
+    assert tab_titles(window) == ["new.py"]
+    assert window.current_editor().path == workspace / "new.py"
+    assert window.file_tree.selected_path() == workspace / "new.py"
+
+
+def test_a_new_file_goes_in_the_folder_that_is_selected_in_the_tree(
+    window, workspace, monkeypatch
+):
+    asked = answer_name(monkeypatch, "notes.md")
+    window.file_tree.select(workspace / "docs")
+
+    run(window, "fileTree.newFile")
+
+    assert asked == [("New File", "Name for a new file in docs:", "")]
+    assert (workspace / "docs" / "notes.md").is_file()
+    assert tab_titles(window) == ["notes.md"]
+
+
+def test_a_new_file_goes_beside_the_file_that_is_selected_in_the_tree(
+    window, workspace, monkeypatch
+):
+    answer_name(monkeypatch, "notes.md")
+    window.file_tree.select(workspace / "docs" / "guide.md")
+
+    run(window, "fileTree.newFile")
+
+    assert (workspace / "docs" / "notes.md").is_file()
+
+
+def test_a_new_folder_is_selected_in_the_tree_and_opens_no_tab(
+    window, workspace, monkeypatch
+):
+    asked = answer_name(monkeypatch, "src/pyde")
+
+    run(window, "fileTree.newFolder")
+
+    assert asked == [("New Folder", "Name for a new folder in project:", "")]
+    assert (workspace / "src" / "pyde").is_dir()
+    assert window.file_tree.selected_path() == workspace / "src" / "pyde"
+    assert window.tabs.count() == 0
+
+
+@pytest.mark.parametrize("name", [None, "", "   "])
+def test_giving_no_name_makes_nothing(window, workspace, monkeypatch, name):
+    answer_name(monkeypatch, name)
+    before = sorted(workspace.rglob("*"))
+
+    run(window, "fileTree.newFile")
+    run(window, "fileTree.newFolder")
+
+    assert sorted(workspace.rglob("*")) == before
+    assert window.statusBar().currentMessage() == ""
+
+
+def test_a_new_file_with_a_name_that_is_taken_is_reported(
+    window, workspace, monkeypatch
+):
+    answer_name(monkeypatch, "a.txt")
+
+    run(window, "fileTree.newFile")
+
+    assert window.statusBar().currentMessage() == "Cannot create a.txt: File exists"
+    assert (workspace / "a.txt").read_text() == "a.txt\n"
+    assert window.tabs.count() == 0
+
+
+def test_renaming_a_file_takes_its_tab_along(
+    window, workspace, monkeypatch, wait_until
+):
+    asked = answer_name(monkeypatch, "renamed.md")
+    editor = window.open_file(workspace / "a.txt")
+    window.open_file(workspace / "b.txt")
+    window.file_tree.select(workspace / "a.txt")
+
+    run(window, "fileTree.rename")
+
+    assert asked == [("Rename", "New name for a.txt:", "a.txt")]
+    assert not (workspace / "a.txt").exists()
+    assert (workspace / "renamed.md").read_text() == "a.txt\n"
+    assert tab_titles(window) == ["renamed.md", "b.txt"]
+    assert editor.path == workspace / "renamed.md"
+    assert window.tabs.tabToolTip(0) == str(workspace / "renamed.md")
+    assert window.file_tree.selected_path() == workspace / "renamed.md"
+    # The tab is the file's as before: it saves to it, and follows it.
+    assert not editor.changed_on_disk()
+    (workspace / "renamed.md").write_text("from elsewhere\n")
+    wait_until(lambda: editor.toPlainText() == "from elsewhere\n")
+    assert not (workspace / "a.txt").exists()
+
+
+def test_renaming_a_file_gives_its_tab_the_preview_its_new_name_has(
+    window, workspace, monkeypatch
+):
+    answer_name(monkeypatch, "a.md")
+    window.open_file(workspace / "a.txt")
+    assert not window.tabs.view_picker.isVisibleTo(window)
+    window.file_tree.select(workspace / "a.txt")
+
+    run(window, "fileTree.rename")
+
+    assert window.tabs.view_picker.isVisibleTo(window)
+
+
+def test_renaming_a_file_keeps_the_changes_not_yet_saved_to_it(
+    window, workspace, monkeypatch
+):
+    answer_name(monkeypatch, "renamed.txt")
+    editor = window.open_file(workspace / "a.txt")
+    editor.appendPlainText("mine")
+    window.file_tree.select(workspace / "a.txt")
+
+    run(window, "fileTree.rename")
+
+    assert tab_titles(window) == ["renamed.txt •"]
+    assert editor.toPlainText() == "a.txt\n\nmine"
+    assert (workspace / "renamed.txt").read_text() == "a.txt\n"
+
+    assert window.save()
+    assert (workspace / "renamed.txt").read_text() == "a.txt\n\nmine"
+    assert not (workspace / "a.txt").exists()
+
+
+def test_renaming_a_folder_takes_along_the_tabs_for_the_files_in_it(
+    window, workspace, monkeypatch
+):
+    answer_name(monkeypatch, "manual")
+    guide = window.open_file(workspace / "docs" / "guide.md")
+    other = window.open_file(workspace / "a.txt")
+    window.file_tree.select(workspace / "docs")
+
+    run(window, "fileTree.rename")
+
+    assert guide.path == workspace / "manual" / "guide.md"
+    assert other.path == workspace / "a.txt"
+    assert window.tabs.tabToolTip(0) == str(workspace / "manual" / "guide.md")
+    assert (workspace / "manual" / "guide.md").read_text() == "# Guide\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("b.txt", "File exists"), ("docs/a.txt", "not a name")],
+)
+def test_a_rename_that_cannot_be_done_is_reported(
+    window, workspace, monkeypatch, name, reason
+):
+    answer_name(monkeypatch, name)
+    window.open_file(workspace / "a.txt")
+    window.file_tree.select(workspace / "a.txt")
+
+    run(window, "fileTree.rename")
+
+    assert window.statusBar().currentMessage() == (
+        f"Cannot rename a.txt to {name}: {reason}"
+    )
+    assert (workspace / "a.txt").read_text() == "a.txt\n"
+    assert (workspace / "b.txt").read_text() == "b.txt\n"
+    assert tab_titles(window) == ["a.txt"]
+
+
+@pytest.mark.parametrize("name", [None, "a.txt"])
+def test_canceling_a_rename_or_keeping_the_name_changes_nothing(
+    window, workspace, monkeypatch, name
+):
+    answer_name(monkeypatch, name)
+    window.file_tree.select(workspace / "a.txt")
+
+    run(window, "fileTree.rename")
+
+    assert (workspace / "a.txt").exists()
+    assert window.statusBar().currentMessage() == ""
+
+
+def test_moving_a_file_to_the_trash_closes_its_tab(window, workspace, trash):
+    window.open_file(workspace / "a.txt")
+    window.open_file(workspace / "b.txt")
+    window.file_tree.select(workspace / "a.txt")
+
+    run(window, "fileTree.moveToTrash")
+
+    assert not (workspace / "a.txt").exists()
+    assert (trash / "a.txt").read_text() == "a.txt\n"
+    assert tab_titles(window) == ["b.txt"]
+    assert window.statusBar().currentMessage() == (
+        f"Moved a.txt to the {file_operations.TRASH}"
+    )
+
+
+def test_moving_a_file_to_the_trash_leaves_a_tab_with_unsaved_changes(
+    window, workspace, trash
+):
+    editor = window.open_file(workspace / "a.txt")
+    editor.appendPlainText("mine")
+    window.file_tree.select(workspace / "a.txt")
+
+    run(window, "fileTree.moveToTrash")
+
+    assert not (workspace / "a.txt").exists()
+    assert tab_titles(window) == ["a.txt •"]
+    # Saving puts the file back, with the changes.
+    assert window.save()
+    assert (workspace / "a.txt").read_text() == "a.txt\n\nmine"
+
+
+def test_moving_a_folder_to_the_trash_closes_the_tabs_for_the_files_in_it(
+    window, workspace, trash
+):
+    window.open_file(workspace / "docs" / "guide.md")
+    window.open_file(workspace / "a.txt")
+    window.file_tree.select(workspace / "docs")
+
+    run(window, "fileTree.moveToTrash")
+
+    assert (trash / "docs" / "guide.md").exists()
+    assert tab_titles(window) == ["a.txt"]
+
+
+def test_a_file_that_cannot_be_moved_to_the_trash_is_reported(
+    window, workspace, monkeypatch
+):
+    monkeypatch.setattr(file_operations, "move_to_trash", lambda path: False)
+    window.open_file(workspace / "a.txt")
+    window.file_tree.select(workspace / "a.txt")
+
+    run(window, "fileTree.moveToTrash")
+
+    assert window.statusBar().currentMessage() == (
+        f"Cannot move a.txt to the {file_operations.TRASH}"
+    )
+    assert tab_titles(window) == ["a.txt"]
+
+
+def test_renaming_and_the_trash_need_an_entry_to_be_selected(window, workspace):
+    run(window, "fileTree.rename")
+    assert window.statusBar().currentMessage() == (
+        "Choose a file or folder in the file tree to rename"
+    )
+
+    run(window, "fileTree.moveToTrash")
+    assert window.statusBar().currentMessage() == (
+        "Choose a file or folder in the file tree to move to the "
+        + file_operations.TRASH
+    )
+    assert len(list(workspace.iterdir())) == 3
+
+
+def test_revealing_shows_the_selected_entry_or_else_the_open_folder(
+    window, workspace, monkeypatch
+):
+    revealed = []
+    monkeypatch.setattr(file_operations, "reveal", revealed.append)
+
+    run(window, "fileTree.reveal")
+    window.file_tree.select(workspace / "docs" / "guide.md")
+    run(window, "fileTree.reveal")
+
+    assert revealed == [workspace, workspace / "docs" / "guide.md"]
+
+
+def test_copying_a_path_copies_where_the_selected_entry_is(window, workspace):
+    window.file_tree.select(workspace / "docs" / "guide.md")
+
+    run(window, "fileTree.copyPath")
+    assert QGuiApplication.clipboard().text() == str(workspace / "docs" / "guide.md")
+    assert window.statusBar().currentMessage() == (
+        f"Copied {workspace / 'docs' / 'guide.md'}"
+    )
+
+    # From the open folder, and with forward slashes on any system.
+    run(window, "fileTree.copyRelativePath")
+    assert QGuiApplication.clipboard().text() == "docs/guide.md"
+    assert window.statusBar().currentMessage() == "Copied docs/guide.md"
+
+
+def test_copying_a_path_with_no_entry_selected_copies_the_open_folders(
+    window, workspace
+):
+    run(window, "fileTree.copyPath")
+
+    assert QGuiApplication.clipboard().text() == str(workspace)
+
+
+def test_the_file_trees_commands_need_a_folder_to_be_open(window, monkeypatch):
+    for command in window.commands:
+        if command.id.startswith("fileTree."):
+            command.action.trigger()
+            assert window.statusBar().currentMessage() == (
+                "Open a folder to use the file tree's commands"
+            )
+            window.statusBar().clearMessage()
+
+
+def test_a_key_given_to_one_of_the_file_trees_commands_works_only_in_the_tree(
+    qapp, tmp_path, two_files, monkeypatch, wait_until
+):
+    (tmp_path / "keybindings.json").write_text('{"fileTree.rename": "f2"}')
+    asked = answer_name(monkeypatch, None)
+    window = MainWindow(config_dir=tmp_path)
+    window.open_folder(two_files)
+    editor = window.open_file(two_files / "a.txt")
+    show(window, wait_until)
+    window.file_tree.select(two_files / "a.txt")
+
+    editor.setFocus()
+    press(editor, "f2")
+    assert asked == []
+
+    window.file_tree.setFocus()
+    press(window.file_tree, "f2")
+    assert asked == [("Rename", "New name for a.txt:", "a.txt")]
+
+    window.close()
+
+
+def menu_titles(window):
+    """What the file tree's menu offers, with None for each dividing line.
+    The menu is closed again."""
+    (menu,) = window.file_tree.findChildren(QMenu)
+    titles = [
+        None if action.isSeparator() else action.text() for action in menu.actions()
+    ]
+    menu.close()
+    return titles
+
+
+def test_the_menu_for_an_entry_offers_everything(window, workspace, wait_until):
+    show(window, wait_until)
+    window.file_tree.select(workspace / "a.txt")
+
+    window.file_tree.menu_requested.emit(QPoint(100, 100))
+
+    assert menu_titles(window) == [
+        "New File…",
+        "New Folder…",
+        None,
+        f"Reveal in {file_operations.FILE_MANAGER}",
+        "Copy Path",
+        "Copy Relative Path",
+        None,
+        "Rename…",
+        f"Move to {file_operations.TRASH}",
+    ]
+
+
+def test_the_menu_for_the_folder_as_a_whole_leaves_out_what_needs_an_entry(
+    window, workspace, wait_until
+):
+    show(window, wait_until)
+
+    window.file_tree.menu_requested.emit(QPoint(100, 100))
+
+    assert menu_titles(window) == [
+        "New File…",
+        "New Folder…",
+        None,
+        f"Reveal in {file_operations.FILE_MANAGER}",
+        "Copy Path",
+    ]
+
+
+def test_choosing_from_the_menu_runs_the_command(
+    window, workspace, monkeypatch, wait_until
+):
+    answer_name(monkeypatch, "c.txt")
+    show(window, wait_until)
+    window.file_tree.menu_requested.emit(QPoint(100, 100))
+    (menu,) = window.file_tree.findChildren(QMenu)
+
+    menu.actions()[0].trigger()
+    menu.close()
+
+    assert (workspace / "c.txt").is_file()
+    assert tab_titles(window) == ["c.txt"]
 
 
 # Tabs, panels, and find

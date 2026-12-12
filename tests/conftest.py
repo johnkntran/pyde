@@ -28,7 +28,7 @@ def no_unexpected_dialogs(monkeypatch):
 
     A test that expects a dialog replaces the same function with its answer.
     """
-    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
     def unexpected(*args, **kwargs):
         raise AssertionError("a dialog opened that the test did not expect")
@@ -38,6 +38,36 @@ def no_unexpected_dialogs(monkeypatch):
     monkeypatch.setattr(QFileDialog, "getOpenFileName", unexpected)
     monkeypatch.setattr(QFileDialog, "getSaveFileName", unexpected)
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", unexpected)
+    monkeypatch.setattr(QInputDialog, "getText", unexpected)
+
+
+@pytest.fixture(autouse=True)
+def trash(tmp_path, monkeypatch):
+    """Keep the tests out of the real Trash, and the Finder off the screen.
+
+    What Pyde moves to the Trash goes into the folder this returns instead.
+    A test that expects the Finder to be asked for replaces the same function.
+    """
+    from PySide6.QtCore import QProcess
+
+    from pyde import file_operations
+
+    folder = tmp_path / "trash"
+
+    def move_to_trash(path):
+        folder.mkdir(exist_ok=True)
+        try:
+            path.rename(folder / path.name)
+        except OSError:
+            return False
+        return True
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("a program was started that the test did not expect")
+
+    monkeypatch.setattr(file_operations, "move_to_trash", move_to_trash)
+    monkeypatch.setattr(QProcess, "startDetached", unexpected)
+    return folder
 
 
 @pytest.fixture(autouse=True)
