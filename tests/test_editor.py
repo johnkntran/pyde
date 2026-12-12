@@ -578,6 +578,65 @@ def test_a_save_that_fails_leaves_the_editor_with_the_file_it_had(
     wait_until(lambda: changes)
 
 
+def test_going_to_a_line_puts_the_cursor_at_its_start_or_at_a_column_of_it(editor):
+    editor.setPlainText("one\ntwo\nthree")
+
+    editor.go_to(2)
+    assert editor.textCursor().position() == len("one\n")
+    assert editor.place() == (2, 1)
+
+    editor.go_to(3, 4)
+    assert editor.textCursor().position() == len("one\ntwo\nthr")
+    assert editor.place() == (3, 4)
+    assert not editor.textCursor().hasSelection()
+
+
+@pytest.mark.parametrize(
+    ("line", "column", "place"),
+    [(0, 1, (1, 1)), (99, 1, (3, 1)), (2, 99, (2, 4)), (2, 0, (2, 1))],
+)
+def test_going_to_a_place_that_is_not_there_goes_to_the_nearest_that_is(
+    editor, line, column, place
+):
+    editor.setPlainText("one\ntwo\nthree")
+
+    editor.go_to(line, column)
+
+    assert editor.place() == place
+
+
+def test_columns_count_characters_even_those_qt_counts_as_two(editor):
+    editor.setPlainText("\N{SLIGHTLY SMILING FACE}\N{SLIGHTLY SMILING FACE}abc")
+
+    editor.go_to(1, 4)
+
+    # Qt has the cursor five along, past two faces of two units each.
+    assert editor.textCursor().positionInBlock() == 5
+    assert editor.place() == (1, 4)
+
+
+def test_going_to_a_line_scrolls_to_it_and_unfolds_what_hides_it(
+    editor, tmp_path, wait_until
+):
+    path = tmp_path / "data.json"
+    path.write_text(
+        "{\n" + "".join(f'  "k{n}": [\n    {n}\n  ],\n' for n in range(200)) + "}"
+    )
+    editor.load(path)
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    editor.fold_all()
+    assert not editor.document().findBlockByNumber(301).isVisible()
+
+    editor.go_to(302)
+
+    line = editor.document().findBlockByNumber(301)
+    assert line.isVisible()
+    assert editor.textCursor().block() == line
+    assert editor.cursorRect().intersects(editor.viewport().rect())
+
+
 def test_the_line_number_gutter_widens_for_longer_files(editor):
     editor.setPlainText("\n".join(["line"] * 99))
     narrow = editor.line_number_area_width()

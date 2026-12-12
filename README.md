@@ -29,7 +29,10 @@ pyde                  # open Pyde
 pyde .                # open the folder you are in
 pyde path/to/folder   # open that folder
 pyde path/to/file     # open that file in a tab
+pyde path/to/file:42  # open that file at line 42
 ```
+
+A line can have a column after it, as in `pyde app.py:42:7`.
 
 The command returns at once, without waiting for Pyde to quit. Pyde has one
 window, so if it is already running, the command uses that window: a file
@@ -54,6 +57,7 @@ What differs from macOS:
   to Pyde, not to the shell. The keys for multiple cursors and for moving
   lines are the exception, as they work only in a file: ctrl+d still ends a
   shell's input.
+- **Go to Line…** is alt+g, because ctrl+g is **Find Next** there.
 - Settings are kept in `%APPDATA%\Pyde`.
 - In the file tree's menu, **Reveal in Finder** is **Reveal in File
   Explorer**, and **Move to Trash** is **Move to Recycle Bin**.
@@ -77,6 +81,25 @@ and return to your file. It is hidden when Pyde opens, and its shell starts the
 first time you show it. It runs your login shell, so the tools on your usual
 path are available, and it starts in the folder you have open. Opening another
 folder restarts the shell there.
+
+## Go to File and Go to Line
+
+Press `cmd+p` (**Go to File…**, in the File menu) and type a few letters of a
+file's name to pick one of the files in the folder you have open. The arrow
+keys move through the matches, and Return opens the one that is selected.
+
+- Add a colon and a number to open the file at that line, as in `edit:120`.
+  Add another for a column, as in `edit:120:9`. That is the way compilers and
+  linters write a place in a file.
+- Press `ctrl+g` (**Go to Line…**, in the Edit menu) to go to a line of the
+  file you are in. It opens the same list with the colon typed for you: type
+  the line, and press Return. The key works while you are in a file or in
+  the file tree. In the terminal it is left to the shell, which has uses of
+  its own for it.
+- A line past the end of the file goes to the last one.
+
+The status bar shows where the cursor is in the file, as a line and a column,
+at its right-hand end.
 
 ## File tree
 

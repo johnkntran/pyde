@@ -1,4 +1,6 @@
 import json
+import sys
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRect, QSize, Qt, QUrl
@@ -1359,6 +1361,280 @@ def test_go_to_file_without_a_folder_explains_itself(window):
     assert window.statusBar().currentMessage() == "Open a folder to use Go to File"
 
 
+def listed(window):
+    """What the palette lists."""
+    matches = window.palette.matches
+    return [matches.item(row).text() for row in range(matches.count())]
+
+
+def place(window):
+    """What the status bar says of where the cursor is; None if nothing."""
+    label = window.place_label
+    return label.text() if label.isVisibleTo(window) else None
+
+
+@pytest.fixture
+def ten_lines(tmp_path):
+    """A folder with a file of ten ten_lines, `lines.txt`, and another file."""
+    folder = tmp_path / "project"
+    folder.mkdir()
+    (folder / "lines.txt").write_text("".join(f"line {n}\n" for n in range(1, 11)))
+    (folder / "other.md").write_text("# One\n\n# Two\n")
+    return folder
+
+
+def test_go_to_file_takes_a_line_to_go_to_after_the_name(window, ten_lines, wait_until):
+    window.open_folder(ten_lines)
+    show(window, wait_until)
+
+    run(window, "file.goToFile")
+    QTest.keyClicks(window.palette.field, "lin:")
+    # The line, and the colon before it, are no part of the name looked for.
+    assert listed(window) == ["lines.txt"]
+    QTest.keyClicks(window.palette.field, "7")
+    assert listed(window) == ["lines.txt"]
+    QTest.keyClick(window.palette.field, Qt.Key.Key_Return)
+
+    editor = window.current_editor()
+    assert tab_titles(window) == ["lines.txt"]
+    assert editor.textCursor().block().text() == "line 7"
+    assert editor.hasFocus()
+    assert place(window) == "Line 7, Column 1"
+
+
+def test_go_to_file_takes_a_column_after_the_line(window, ten_lines):
+    window.open_folder(ten_lines)
+
+    run(window, "file.goToFile")
+    take_match(window, "lines:3:6")
+
+    assert window.current_editor().place() == (3, 6)
+    assert place(window) == "Line 3, Column 6"
+
+
+def test_go_to_line_goes_to_a_line_of_the_current_file(window, ten_lines, wait_until):
+    window.open_folder(ten_lines)
+    editor = window.open_file(ten_lines / "lines.txt")
+    show(window, wait_until)
+
+    wait_until(editor.hasFocus)
+    press(editor, window.commands["edit.goToLine"].default_key)
+    assert window.palette.isVisible()
+    assert window.palette.field.text() == ":"
+    assert listed(window) == ["Type a line of lines.txt to go to, from 1 to 11"]
+
+    QTest.keyClicks(window.palette.field, "4")
+    assert listed(window) == ["Go to line 4 of lines.txt"]
+    QTest.keyClicks(window.palette.field, ":3")
+    assert listed(window) == ["Go to line 4, column 3 of lines.txt"]
+    QTest.keyClick(window.palette.field, Qt.Key.Key_Return)
+
+    assert window.palette.isHidden()
+    assert editor.place() == (4, 3)
+    assert editor.hasFocus()
+    assert tab_titles(window) == ["lines.txt"]
+
+
+def test_the_key_for_go_to_line_is_one_that_find_next_has_not_taken(window):
+    keys = {command.id: command.default_key for command in window.commands}
+
+    assert keys["edit.goToLine"] == ("ctrl+g" if sys.platform == "darwin" else "alt+g")
+    assert to_key_sequence(keys["edit.goToLine"]) != to_key_sequence(
+        keys["edit.findNext"]
+    )
+
+
+def test_the_key_for_go_to_line_works_from_the_file_tree_too(
+    window, ten_lines, wait_until
+):
+    window.open_folder(ten_lines)
+    show(window, wait_until)
+    # A click on a file in the tree shows it, and leaves keyboard focus there.
+    click_in_tree(window, wait_until, "lines.txt")
+    assert window.file_tree.hasFocus()
+
+    press(window.file_tree, window.commands["edit.goToLine"].default_key)
+    take_match(window, "6")
+
+    editor = window.current_editor()
+    assert editor.place() == (6, 1)
+    assert editor.hasFocus()
+
+
+def test_the_key_for_go_to_line_is_left_to_whatever_runs_in_the_terminal(window):
+    key = to_key_sequence(window.commands["edit.goToLine"].default_key)[0]
+
+    # A shell cancels a search with ctrl+g, among other uses of it.
+    assert not window.terminal_view._is_shortcut(key)
+
+
+def test_go_to_line_needs_no_folder_to_be_open(window, ten_lines):
+    editor = window.open_file(ten_lines / "lines.txt")
+
+    run(window, "edit.goToLine")
+    take_match(window, "9")
+
+    assert editor.place() == (9, 1)
+
+
+def test_go_to_line_works_in_a_file_that_has_never_been_saved(window):
+    run(window, "file.new")
+    editor = window.current_editor()
+    editor.setPlainText("one\ntwo\nthree")
+
+    run(window, "edit.goToLine")
+    assert listed(window) == ["Type a line of Untitled to go to, from 1 to 3"]
+    take_match(window, "2")
+
+    assert editor.place() == (2, 1)
+
+
+def test_choosing_before_a_line_is_typed_goes_nowhere(window, ten_lines):
+    editor = window.open_file(ten_lines / "lines.txt")
+    editor.go_to(5, 2)
+
+    run(window, "edit.goToLine")
+    QTest.keyClick(window.palette.field, Qt.Key.Key_Return)
+
+    assert window.palette.isHidden()
+    assert editor.place() == (5, 2)
+
+
+def test_go_to_line_without_a_file_explains_itself(window):
+    run(window, "edit.goToLine")
+
+    assert window.palette.isHidden()
+    assert window.statusBar().currentMessage() == "Open a file to go to a line in it"
+
+
+def test_a_file_can_be_named_after_go_to_line_has_opened_the_palette(window, ten_lines):
+    window.open_folder(ten_lines)
+    window.open_file(ten_lines / "other.md")
+
+    run(window, "edit.goToLine")
+    window.palette.field.clear()
+    take_match(window, "lines:2")
+
+    assert tab_titles(window) == ["other.md", "lines.txt"]
+    assert window.current_editor().place() == (2, 1)
+
+
+def test_going_to_a_line_of_a_previewed_file_shows_its_text(window, ten_lines):
+    window.open_file(ten_lines / "other.md")
+    run(window, "view.togglePreview")
+    assert window.current_view().previewing
+
+    run(window, "edit.goToLine")
+    take_match(window, "3")
+
+    assert not window.current_view().previewing
+    assert window.current_editor().place() == (3, 1)
+    assert window.tabs.view_picker.currentText() == "Raw"
+
+
+# Where the cursor is, in the status bar
+
+
+def test_the_status_bar_says_where_the_cursor_is(window, ten_lines):
+    assert place(window) is None
+
+    editor = window.open_file(ten_lines / "lines.txt")
+    assert place(window) == "Line 1, Column 1"
+
+    editor.go_to(3, 5)
+    assert place(window) == "Line 3, Column 5"
+
+    window.close_tab()
+    assert place(window) is None
+
+
+def test_the_status_bar_follows_the_tab_and_the_side_in_use(window, ten_lines):
+    first = window.open_file(ten_lines / "lines.txt")
+    first.go_to(8, 2)
+    second = window.open_file(ten_lines / "other.md")
+    second.go_to(3, 1)
+    assert place(window) == "Line 3, Column 1"
+
+    run(window, "view.previousTab")
+    assert place(window) == "Line 8, Column 2"
+
+    # Side by side, it is the side in use that the status bar speaks of.
+    run(window, "view.moveTabToOtherSide")
+    assert place(window) == "Line 8, Column 2"
+    run(window, "view.focusOtherSide")
+    assert place(window) == "Line 3, Column 1"
+
+    # A cursor that moves in the file not in use changes nothing.
+    first.go_to(1, 1)
+    assert place(window) == "Line 3, Column 1"
+
+
+def test_the_status_bar_says_nothing_of_the_cursor_while_a_preview_shows(
+    window, ten_lines
+):
+    window.open_file(ten_lines / "other.md")
+    assert place(window) == "Line 1, Column 1"
+
+    run(window, "view.togglePreview")
+    assert place(window) is None
+
+    run(window, "view.togglePreview")
+    assert place(window) == "Line 1, Column 1"
+
+
+# A file opened with a line to go to
+
+
+def test_a_path_with_a_line_after_it_opens_the_file_at_that_line(window, ten_lines):
+    window.open_path(Path(f"{ten_lines / 'lines.txt'}:6"))
+
+    assert tab_titles(window) == ["lines.txt"]
+    assert window.current_editor().path == ten_lines / "lines.txt"
+    assert place(window) == "Line 6, Column 1"
+
+
+def test_a_path_can_have_a_column_after_its_line(window, ten_lines):
+    window.open_on_request(Path(f"{ten_lines / 'lines.txt'}:6:4"))
+
+    assert place(window) == "Line 6, Column 4"
+
+
+def test_a_path_with_a_line_goes_to_it_in_a_file_that_is_open_already(
+    window, ten_lines
+):
+    editor = window.open_file(ten_lines / "lines.txt")
+    window.open_file(ten_lines / "other.md")
+
+    window.open_path(Path(f"{ten_lines / 'lines.txt'}:2"))
+
+    assert tab_titles(window) == ["lines.txt", "other.md"]
+    assert window.current_editor() is editor
+    assert place(window) == "Line 2, Column 1"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no file name has a colon there")
+def test_a_file_whose_own_name_ends_in_a_colon_and_a_number_is_opened_as_it_is(
+    window, ten_lines
+):
+    (ten_lines / "lines.txt:6").write_text("the file itself\n")
+
+    window.open_path(ten_lines / "lines.txt:6")
+
+    assert tab_titles(window) == ["lines.txt:6"]
+    assert window.current_editor().toPlainText() == "the file itself\n"
+
+
+def test_a_line_in_a_file_that_is_not_there_is_reported_as_the_file_missing(
+    window, ten_lines
+):
+    window.open_path(ten_lines / "missing.txt:6")
+
+    assert window.tabs.count() == 0
+    assert window.statusBar().currentMessage() == (
+        "Cannot open missing.txt: No such file or directory"
+    )
+
+
 # The Command Palette
 
 
@@ -1412,7 +1688,9 @@ def test_the_command_palette_can_be_swapped_for_go_to_file(
     take_match(window, "go to file")
 
     assert window.palette.isVisible()
-    assert window.palette.field.placeholderText() == "Go to file"
+    assert window.palette.field.placeholderText() == (
+        "Go to file (add :42 for a line of it)"
+    )
     QTest.keyClick(window.palette.field, Qt.Key.Key_Escape)
     assert editor.hasFocus()
 

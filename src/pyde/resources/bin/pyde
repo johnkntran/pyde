@@ -14,4 +14,34 @@ esac
 # `open` starts Pyde if it is not running, has it open each path, and returns
 # without waiting for it. Run directly, the program would hold the terminal
 # until it quit, and would be a second Pyde if one was already running.
-exec open -a "$app" "$@"
+#
+# A file with a line to go to after it, as in notes.txt:42, is not a file
+# that `open` can find. It goes to Pyde as an address instead: pyde://open/
+# and then the path from the top of the disk, each byte of it as two hex
+# digits, so that nothing in it needs escaping. The rest are left for one
+# `open` at the end.
+sent=
+for argument; do
+  shift
+  line="${argument##*:}"
+  case "$line" in
+    ''|*[!0-9]*) set -- "$@" "$argument"; continue ;;
+  esac
+  # It ends in a number. That is a line unless there is no colon before it,
+  # or it is part of the name of a file that is there.
+  if [ "$line" = "$argument" ] || [ -e "$argument" ]; then
+    set -- "$@" "$argument"
+    continue
+  fi
+  case "$argument" in
+    /*) ;;
+    *) argument="$PWD/$argument" ;;
+  esac
+  open -a "$app" "pyde://open/$(printf %s "$argument" | od -An -v -tx1 | tr -d ' \n')"
+  sent=yes
+done
+
+# With nothing left, and nothing sent, there was nothing asked for but Pyde.
+if [ $# -gt 0 ] || [ -z "$sent" ]; then
+  exec open -a "$app" "$@"
+fi

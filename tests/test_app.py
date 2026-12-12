@@ -1,6 +1,7 @@
 import subprocess
 import sys
 from importlib.metadata import version
+from pathlib import Path
 
 from pygments.util import ClassNotFound
 from PySide6.QtCore import QUrl
@@ -51,6 +52,38 @@ def test_what_macos_asks_pyde_to_open_is_passed_on(qapp, tmp_path):
 
     assert asked == [tmp_path, tmp_path / "notes.txt"]
     qapp.open_requested.disconnect(asked.append)
+
+
+def test_a_file_with_a_line_comes_from_the_pyde_command_as_an_address(qapp):
+    asked = []
+    qapp.open_requested.connect(asked.append)
+    place = "/Users/me/my project/caf\N{LATIN SMALL LETTER E WITH ACUTE}.py:42:7"
+
+    url = QUrl(f"pyde://open/{place.encode().hex()}")
+    QApplication.sendEvent(qapp, QFileOpenEvent(url))
+
+    assert asked == [Path(place)]
+    qapp.open_requested.disconnect(asked.append)
+
+
+def test_an_address_that_makes_no_sense_is_passed_over(qapp):
+    asked = []
+    qapp.open_requested.connect(asked.append)
+
+    for address in ("pyde://open/not-hex", "pyde://open/ff", "pyde://open/"):
+        QApplication.sendEvent(qapp, QFileOpenEvent(QUrl(address)))
+
+    assert asked == []
+    qapp.open_requested.disconnect(asked.append)
+
+
+def test_the_app_starts_with_a_file_and_a_line_to_open_it_at(tmp_path):
+    file = tmp_path / "notes.txt"
+    file.write_text("one\ntwo\nthree\n")
+
+    result = run_pyde("--smoke-test", f"{file}:2")
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_the_smoke_test_finds_nothing_missing_from_a_complete_install():

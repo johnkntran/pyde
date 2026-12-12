@@ -8,6 +8,7 @@ from pathlib import Path
 from pygments.styles import get_style_by_name
 from pygments.util import ClassNotFound
 from PySide6.QtCore import QEvent, QTimer, Signal
+from PySide6.QtGui import QFileOpenEvent
 from PySide6.QtWidgets import QApplication
 
 from pyde import __version__, shell_command
@@ -35,9 +36,30 @@ class Application(QApplication):
 
     def event(self, event: QEvent) -> bool:
         if event.type() == QEvent.Type.FileOpen:
-            self.open_requested.emit(Path(event.file()))
+            path = _path_asked_for(event)
+            if path is not None:
+                self.open_requested.emit(path)
             return True
         return super().event(event)
+
+
+def _path_asked_for(event: QFileOpenEvent) -> Path | None:
+    """What macOS is asking Pyde to open: a folder, or a file, which may have
+    a line to go to after it. None if there is no telling.
+
+    macOS only passes on files that exist, which a file with a line after
+    its name does not. The `pyde` command sends one as an address instead,
+    `pyde://open/` and then the path, each byte of it as two hex digits so
+    that nothing in it needs escaping.
+    """
+    url = event.url()
+    if url.scheme() != "pyde":
+        return Path(event.file())
+    try:
+        path = bytes.fromhex(url.path().removeprefix("/")).decode()
+    except ValueError:
+        return None
+    return Path(path) if path else None
 
 
 def main(argv: list[str] | None = None) -> int:
