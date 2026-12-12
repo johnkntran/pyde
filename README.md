@@ -188,6 +188,26 @@ Pyde has open, as **Open Folder…** would make it.
 - Only one folder can be open, so of several dropped together the first is
   the one opened.
 
+## Indentation
+
+The Tab key indents the way the file already does. In a file indented with
+tabs it types a tab. In any other it types spaces as far as the next stop,
+and the stops are as far apart as the file's own indentation: every 2 columns
+in a file indented by 2 spaces, every 4 in one indented by 4.
+
+- Pyde works out what a file is indented with when it opens the file, when
+  the file changes on disk, and when you save it. It is a tab if more lines
+  start with a tab than with spaces. Otherwise it is as many spaces as lines
+  are most often indented further than the line above them.
+- A file with no indented lines is indented by 4 spaces, and so is a new one.
+  To have another width in a new file, indent its first lines by hand and
+  save it.
+- Select some lines and press Tab to indent them all by one level, or press
+  `shift+tab` to take a level off them. `shift+tab` with nothing selected
+  takes a level off the line the cursor is on.
+- Return starts the new line as far in as the one it leaves.
+- A tab shows as 4 columns wide.
+
 ## Multiple cursors
 
 To type in several places at once, give the file more cursors. What you type

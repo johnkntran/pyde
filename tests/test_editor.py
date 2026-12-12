@@ -155,6 +155,127 @@ def test_tab_inserts_a_tab_in_a_file_indented_with_tabs(editor, tmp_path):
     assert editor.toPlainText() == "\tbuild:\n\techo hi\n"
 
 
+def typed_by_tab(editor):
+    """What the Tab key types at the start of a new last line."""
+    before = editor.toPlainText()
+    put_cursor(editor, editor.document().characterCount() - 1)
+    press(editor, Qt.Key.Key_Tab)
+    typed = editor.toPlainText()[len(before) :]
+    editor.undo()
+    return typed
+
+
+@pytest.mark.parametrize(
+    ("text", "indent"),
+    [
+        ("a:\n  b:\n    c: 1\n", "  "),
+        ("def f():\n    if x:\n        return 1\n", "    "),
+        ("begin\n   one\n      two\nend\n", "   "),
+        ("build:\n\techo hi\n", "\t"),
+        # With no line indented, there is nothing to go by.
+        ("one\ntwo\n", "    "),
+        ("", "    "),
+        # One line that starts with a tab does not make a file one of tabs.
+        ("def f():\n  a = 1\n  if a:\n    b = 2\n\treturn\n", "  "),
+        # Nor do a few lines of spaces make a file of tabs one of spaces.
+        ("a:\n\tb\n\tc\n\td\nx:\n  y\n", "\t"),
+        # A line carried on under an open bracket is further in than any
+        # block would be, and the stars down a comment are one space in.
+        ("x = call(one,\n         two)\nif x:\n  y = 1\n/**\n * words\n */\n", "  "),
+        # Lines carried on are often indented twice over, so of 2 and 4 as
+        # common as each other, it is 2.
+        ("a(\n    b,\n)\nif c:\n  d\n", "  "),
+        # The commonest step wins, however deep the lines are.
+        ("a\n    b\n        c\n    d\n        e\n          f\n", "    "),
+    ],
+)
+def test_tab_indents_by_as_much_as_the_file_does(editor, tmp_path, text, indent):
+    path = tmp_path / "file.txt"
+    path.write_text(text)
+
+    editor.load(path)
+
+    assert typed_by_tab(editor) == indent
+
+
+def test_tab_goes_to_the_next_stop_of_the_files_own_width(editor, tmp_path):
+    path = tmp_path / "compose.yml"
+    path.write_text("services:\n  app:\n    image: x\n")
+    editor.load(path)
+    put_cursor(editor, len("services:\n  app"))
+
+    press(editor, Qt.Key.Key_Tab)
+
+    # From column 5 to column 6, the next that 2 goes into.
+    assert editor.toPlainText() == "services:\n  app :\n    image: x\n"
+
+
+def test_selected_lines_are_indented_and_outdented_by_the_files_own_width(
+    editor, tmp_path
+):
+    path = tmp_path / "compose.yml"
+    path.write_text("services:\n  app:\n    image: x\n")
+    editor.load(path)
+    editor.selectAll()
+
+    press(editor, Qt.Key.Key_Tab)
+    assert editor.toPlainText() == "  services:\n    app:\n      image: x\n"
+
+    press(editor, Qt.Key.Key_Backtab, SHIFT)
+    press(editor, Qt.Key.Key_Backtab, SHIFT)
+    assert editor.toPlainText() == "services:\napp:\n  image: x\n"
+
+
+def test_outdenting_in_a_file_of_tabs_takes_off_a_tab_or_the_spaces_it_shows_as(
+    editor, tmp_path
+):
+    path = tmp_path / "Makefile"
+    path.write_text("build:\n\t\techo hi\n      echo spaces\n")
+    editor.load(path)
+    editor.selectAll()
+
+    press(editor, Qt.Key.Key_Backtab, SHIFT)
+
+    assert editor.toPlainText() == "build:\n\techo hi\n  echo spaces\n"
+
+
+def test_a_file_reindented_on_disk_is_indented_that_way_from_then_on(editor, tmp_path):
+    path = tmp_path / "app.py"
+    path.write_text("def f():\n    if x:\n        return 1\n")
+    editor.load(path)
+    assert typed_by_tab(editor) == "    "
+
+    path.write_text("def f():\n  if x:\n    return 1\n")
+    editor.reload()
+
+    assert typed_by_tab(editor) == "  "
+
+
+def test_a_new_file_is_indented_by_4_until_it_is_saved_with_lines_that_say(
+    editor, tmp_path
+):
+    assert typed_by_tab(editor) == "    "
+    editor.setPlainText("services:\n  app:\n    image: x\n")
+    assert typed_by_tab(editor) == "    "
+
+    editor.save(tmp_path / "compose.yml")
+
+    assert typed_by_tab(editor) == "  "
+
+
+def test_saving_a_file_with_no_indented_lines_left_keeps_its_indentation(
+    editor, tmp_path
+):
+    path = tmp_path / "compose.yml"
+    path.write_text("services:\n  app:\n    image: x\n")
+    editor.load(path)
+
+    editor.setPlainText("services:\n")
+    editor.save()
+
+    assert typed_by_tab(editor) == "  "
+
+
 def test_return_keeps_the_indentation_of_the_current_line(editor):
     editor.setPlainText("    indented")
     put_cursor(editor, len("    indented"))
