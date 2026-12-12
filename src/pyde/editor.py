@@ -3,6 +3,7 @@
 import errno
 import os
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from difflib import SequenceMatcher
@@ -43,6 +44,8 @@ from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget
 from pyde.highlighter import SyntaxHighlighter, lexer_for, utf16_length
 from pyde.watched_file import WatchedFile
 
+# How many spaces a file is indented by, unless its lines show otherwise, and
+# how many columns a tab takes up.
 INDENT_WIDTH = 4
 FONT_SIZE = 13
 # Space between the line numbers and the edges of their gutter.
@@ -164,6 +167,41 @@ def _indentation(line: str) -> int | None:
     return len(line[: len(line) - len(text)].expandtabs(INDENT_WIDTH))
 
 
+def _indent_of(text: str) -> str | None:
+    """What a text indents its lines with: a tab, or so many spaces. None if
+    none of its lines say.
+
+    It is a tab if more lines start with one than start with spaces.
+    Otherwise it is as many spaces as a line is most often indented further
+    than the line above it, which is what the first line of a block is.
+    """
+    tabs = spaces = 0
+    steps: Counter[int] = Counter()
+    # How far the last line was indented, if it was by spaces alone.
+    above: int | None = 0
+    for line in re.finditer(r"^([ \t]*)\S", text, re.MULTILINE):
+        indentation = line.group(1)
+        if "\t" in indentation:
+            tabs += indentation.startswith("\t")
+            above = None
+            continue
+        depth = len(indentation)
+        # One space is not indentation: it is the star down the side of a
+        # comment. Nor is more than 8 further in than the line above, which
+        # is a line carried on under an open bracket.
+        spaces += depth > 1
+        if above is not None and 1 < depth - above <= 8:
+            steps[depth - above] += 1
+        above = depth
+    if tabs > spaces:
+        return "\t"
+    if not steps:
+        return None
+    # Of two that are as common, the smaller: lines carried on are often
+    # indented twice over, and blocks are never indented by half.
+    return " " * min(steps, key=lambda step: (-steps[step], step))
+
+
 def _common_start(first: list[str] | str, second: list[str] | str) -> int:
     """How many lines of two lists, or characters of two texts, are the same
     from the start."""
@@ -244,8 +282,8 @@ class CodeEditor(QPlainTextEdit):
         self.path: Path | None = None
         # That file on disk, which says when something else changes it.
         self._file: WatchedFile | None = None
-        # How the file on disk ends its lines and indents, so that saving and
-        # typing keep to the file's own style.
+        # How the file on disk ends its lines, and what it indents them with,
+        # so that saving and typing keep to the file's own style.
         self._newline = "\n"
         self._indent = " " * INDENT_WIDTH
         # Colors the text; None while the file's language is unknown.
@@ -377,20 +415,27 @@ class CodeEditor(QPlainTextEdit):
         if text is None:
             raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), file.path)
         self._newline = "\r\n" if "\r\n" in text else "\n"
-        uses_tabs = re.search(r"^\t", text, re.MULTILINE)
-        self._indent = "\t" if uses_tabs else " " * INDENT_WIDTH
-        return text.replace("\r\n", "\n")
+        text = text.replace("\r\n", "\n")
+        self._note_indent(text)
+        return text
+
+    def _note_indent(self, text: str) -> None:
+        """Take up what a text indents its lines with. One that does not say
+        leaves that as it was, which to begin with is 4 spaces."""
+        self._indent = _indent_of(text) or self._indent
 
     def save(self, path: Path | None = None) -> None:
         """Write the contents to the file, or to a new path. Raises OSError."""
         path = path or self.path
-        text = self.toPlainText().replace("\n", self._newline)
+        text = self.toPlainText()
         file = self._file
         if file is None or file.path != path:
             file = WatchedFile(path)
-        file.write(text)
+        file.write(text.replace("\n", self._newline))
         if file is not self._file:
             self._watch(file)
+        # A file that was new, or had no indented lines, may say by now.
+        self._note_indent(text)
         self.document().setModified(False)
         self._take_path(path)
 
@@ -912,8 +957,9 @@ class CodeEditor(QPlainTextEdit):
         if self._indent == "\t":
             cursor.insertText("\t")
         else:
+            width = len(self._indent)
             column = cursor.positionInBlock()
-            cursor.insertText(" " * (INDENT_WIDTH - column % INDENT_WIDTH))
+            cursor.insertText(" " * (width - column % width))
 
     def _insert_indented_newline(self) -> None:
         """Start a new line at the same indentation as the current one."""
@@ -927,6 +973,9 @@ class CodeEditor(QPlainTextEdit):
         """Indent or outdent every line the cursors are on, or that their
         selections touch, as one undo step."""
         document = self.document()
+        # Outdenting takes off a tab, or as many spaces as lines are indented
+        # by. In a file indented with tabs, that is as many as a tab shows as.
+        width = INDENT_WIDTH if self._indent == "\t" else len(self._indent)
         with self._one_undo_step():
             for number in self._selected_lines():
                 block = document.findBlockByNumber(number)
@@ -935,7 +984,7 @@ class CodeEditor(QPlainTextEdit):
                     if block.text().strip():  # Leave blank lines blank.
                         line.insertText(self._indent)
                 else:
-                    removable = re.match(rf"\t| {{1,{INDENT_WIDTH}}}", block.text())
+                    removable = re.match(rf"\t| {{1,{width}}}", block.text())
                     if removable:
                         end = block.position() + removable.end()
                         line.setPosition(end, _KEEP_ANCHOR)
