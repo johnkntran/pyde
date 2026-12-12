@@ -76,6 +76,21 @@ first time you show it. It runs your login shell, so the tools on your usual
 path are available, and it starts in the folder you have open. Opening another
 folder restarts the shell there.
 
+## Changes made outside Pyde
+
+When another program changes a file that is open in a tab, the tab shows the
+change a moment later. A formatter or `git checkout` run in the terminal does
+that, and so does saving the file from another editor. The view and the
+cursor stay where they were, and Undo takes the change back out of the tab.
+
+- A tab with changes you have not saved is left as it is. When you save it,
+  Pyde asks first: **Overwrite** replaces what is on disk with what the tab
+  has, **Revert** shows what is on disk in place of your changes, and
+  **Cancel** does neither. Undo brings back changes you reverted.
+- If the file is deleted, its tab stays open with the text it had, and saving
+  puts the file back.
+- A [preview](#previews) is made again from the changed file.
+
 ## Find in Files
 
 Press `cmd+shift+f` to search every file in the folder you have open. The

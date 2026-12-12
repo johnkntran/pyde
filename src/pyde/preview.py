@@ -1,8 +1,8 @@
 """Read-only previews, for files that are easier to read rendered than raw.
 
 Markdown is shown formatted, and comma- or tab-separated values as a table.
-A preview shows the editor's text as it stood when the preview was opened;
-to change the file, the user goes back to the editor.
+A preview shows the editor's text as it stood when the preview was opened,
+or was last refreshed; to change the file, the user goes back to the editor.
 """
 
 import csv
@@ -149,3 +149,12 @@ class FileView(QStackedWidget):
             self.addWidget(self._preview)
         self._preview.show_text(self.editor.toPlainText(), path)
         self.setCurrentWidget(self._preview)
+
+    def refresh(self) -> None:
+        """Bring the preview, if it is showing, up to date with the editor's
+        text, and leave it scrolled to where it was."""
+        if self.previewing:
+            bar = self._preview.verticalScrollBar()
+            place = bar.value()
+            self._preview.show_text(self.editor.toPlainText(), self.editor.path)
+            bar.setValue(place)

@@ -53,6 +53,21 @@ def answer_unsaved_changes(monkeypatch, button):
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: button)
 
 
+def answer_changed_on_disk(monkeypatch, label):
+    """Have the button with this label clicked when Pyde asks about a file
+    that has changed on disk. Returns a list that gains what each such
+    question says."""
+    asked = []
+
+    def click(box):
+        asked.append(box.text())
+        buttons = {button.text().replace("&", ""): button for button in box.buttons()}
+        buttons[label].click()
+
+    monkeypatch.setattr(QMessageBox, "exec", click)
+    return asked
+
+
 @pytest.fixture
 def file(tmp_path):
     path = tmp_path / "notes.txt"
@@ -558,6 +573,168 @@ def test_the_close_tab_key_closes_tabs_but_never_the_window(window, file, wait_u
     press(window, "cmd+w")
     assert window.isVisible()
     assert not window.close_tab()
+
+
+# Files changed by other programs
+
+
+def test_a_file_changed_on_disk_shows_in_its_tab(window, file, wait_until):
+    editor = window.open_file(file)
+
+    file.write_text("hello\nfrom elsewhere\n")
+
+    wait_until(lambda: editor.toPlainText() == "hello\nfrom elsewhere\n")
+    assert tab_titles(window) == ["notes.txt"]
+    assert window.statusBar().currentMessage() == ""
+
+
+def test_a_file_changed_on_disk_is_not_read_over_unsaved_changes(window, file):
+    editor = window.open_file(file)
+    editor.appendPlainText("mine")
+
+    file.write_text("theirs\n")
+    # Time for the change to be noticed.
+    QTest.qWait(700)
+
+    assert editor.toPlainText() == "hello\n\nmine"
+    assert tab_titles(window) == ["notes.txt •"]
+
+
+def test_saving_over_a_file_changed_on_disk_can_overwrite_it(window, file, monkeypatch):
+    asked = answer_changed_on_disk(monkeypatch, "Overwrite")
+    editor = window.open_file(file)
+    editor.appendPlainText("mine")
+    file.write_text("theirs\n")
+
+    assert window.save()
+
+    assert asked == ["notes.txt has changed on disk."]
+    assert file.read_text() == "hello\n\nmine"
+    assert tab_titles(window) == ["notes.txt"]
+
+    # The file is now as Pyde left it, so there is nothing more to ask.
+    editor.appendPlainText("more")
+    assert window.save()
+    assert len(asked) == 1
+
+
+def test_saving_over_a_file_changed_on_disk_can_revert_to_it(window, file, monkeypatch):
+    answer_changed_on_disk(monkeypatch, "Revert")
+    editor = window.open_file(file)
+    editor.appendPlainText("mine")
+    file.write_text("theirs\n")
+
+    assert not window.save()
+
+    assert editor.toPlainText() == "theirs\n"
+    assert file.read_text() == "theirs\n"
+    assert tab_titles(window) == ["notes.txt"]
+
+    # Reverting is itself undone like any other change.
+    editor.undo()
+    assert editor.toPlainText() == "hello\n\nmine"
+    assert tab_titles(window) == ["notes.txt •"]
+
+
+def test_saving_over_a_file_changed_on_disk_can_be_canceled(window, file, monkeypatch):
+    answer_changed_on_disk(monkeypatch, "Cancel")
+    editor = window.open_file(file)
+    editor.appendPlainText("mine")
+    file.write_text("theirs\n")
+
+    assert not window.save()
+
+    assert editor.toPlainText() == "hello\n\nmine"
+    assert file.read_text() == "theirs\n"
+    assert tab_titles(window) == ["notes.txt •"]
+
+
+def test_saving_asks_about_a_change_on_disk_too_new_to_have_been_shown(
+    window, file, monkeypatch, wait_until
+):
+    asked = answer_changed_on_disk(monkeypatch, "Cancel")
+    editor = window.open_file(file)
+    file.write_text("theirs\n")
+
+    # At once, before the tab has had the moment it takes to follow the file.
+    assert not window.save()
+
+    assert len(asked) == 1
+    assert file.read_text() == "theirs\n"
+    wait_until(lambda: editor.toPlainText() == "theirs\n")
+
+
+def test_closing_a_modified_tab_asks_before_saving_over_a_change_on_disk(
+    window, file, monkeypatch
+):
+    answer_unsaved_changes(monkeypatch, BUTTON.Save)
+    asked = answer_changed_on_disk(monkeypatch, "Cancel")
+    window.open_file(file).appendPlainText("mine")
+    file.write_text("theirs\n")
+
+    assert not window.close_tab()
+
+    assert len(asked) == 1
+    assert file.read_text() == "theirs\n"
+    assert tab_titles(window) == ["notes.txt •"]
+
+
+def test_a_file_deleted_on_disk_keeps_its_tab_and_saving_puts_it_back(
+    window, file, patiently
+):
+    editor = window.open_file(file)
+
+    patiently(file.unlink)
+    # Time for the deletion to be noticed.
+    QTest.qWait(700)
+
+    assert tab_titles(window) == ["notes.txt"]
+    assert editor.toPlainText() == "hello\n"
+    assert window.statusBar().currentMessage() == ""
+
+    assert window.save()
+    assert file.read_text() == "hello\n"
+
+
+def test_a_deleted_file_that_comes_back_changed_shows_in_its_tab(
+    window, file, wait_until, patiently
+):
+    editor = window.open_file(file)
+    patiently(file.unlink)
+    QTest.qWait(700)
+
+    file.write_text("back\n")
+
+    wait_until(lambda: editor.toPlainText() == "back\n")
+    assert tab_titles(window) == ["notes.txt"]
+
+
+def test_a_file_that_stops_being_text_is_reported_and_keeps_its_tab(
+    window, file, wait_until
+):
+    editor = window.open_file(file)
+
+    file.write_bytes(b"\x89PNG\xff\xfe")
+
+    wait_until(
+        lambda: (
+            window.statusBar().currentMessage()
+            == "Cannot reload notes.txt: not UTF-8 text"
+        )
+    )
+    assert editor.toPlainText() == "hello\n"
+    assert tab_titles(window) == ["notes.txt"]
+
+
+def test_a_preview_follows_its_file_as_it_changes_on_disk(window, readme, wait_until):
+    window.open_file(readme)
+    choose(window, "Preview")
+    preview = window.current_view().currentWidget()
+
+    readme.write_text("# Renamed\n")
+
+    wait_until(lambda: preview.toPlainText() == "Renamed")
+    assert window.current_view().previewing
 
 
 # Tabs, panels, and find

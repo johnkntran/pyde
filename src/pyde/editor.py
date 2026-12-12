@@ -1,9 +1,12 @@
 """The text editing widget: one per open file."""
 
+import errno
 import os
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from difflib import SequenceMatcher
+from itertools import accumulate
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -38,6 +41,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget
 
 from pyde.highlighter import SyntaxHighlighter, lexer_for, utf16_length
+from pyde.watched_file import WatchedFile
 
 INDENT_WIDTH = 4
 FONT_SIZE = 13
@@ -49,6 +53,11 @@ FOLDING_EXTENSIONS = (".json", ".jsonl", ".jsonc")
 
 # Qt puts this character, not "\n", between the lines of a multi-line selection.
 PARAGRAPH_SEPARATOR = "\u2029"
+
+# A file that has changed on disk is compared with the text line by line, so
+# long as no more of its lines than this differ. Comparing more could hold
+# Pyde up for seconds.
+MAX_LINES_COMPARED = 5_000
 
 _KEEP_ANCHOR = QTextCursor.MoveMode.KeepAnchor
 _MOVE_ANCHOR = QTextCursor.MoveMode.MoveAnchor
@@ -155,6 +164,47 @@ def _indentation(line: str) -> int | None:
     return len(line[: len(line) - len(text)].expandtabs(INDENT_WIDTH))
 
 
+def _common_start(first: list[str] | str, second: list[str] | str) -> int:
+    """How many lines of two lists, or characters of two texts, are the same
+    from the start."""
+    return len(os.path.commonprefix([first, second]))
+
+
+def _lines(text: str) -> list[str]:
+    """The lines of a text, each with the line break that ends it."""
+    return re.findall(r"[^\n]*\n|[^\n]+", text)
+
+
+def _differences(old: list[str], new: list[str]) -> list[tuple[int, int, list[str]]]:
+    """What to replace in some lines to make them into others: for each run
+    of lines to go, where it starts and ends, and the lines to go there."""
+    start = _common_start(old, new)
+    end = _common_start(old[start:][::-1], new[start:][::-1])
+    old_end, new_end = len(old) - end, len(new) - end
+    if max(old_end, new_end) - start > MAX_LINES_COMPARED:
+        return [(start, old_end, new[start:new_end])]
+    differences = []
+    matcher = SequenceMatcher(None, old[start:old_end], new[start:new_end])
+    for kind, old_from, old_to, new_from, new_to in matcher.get_opcodes():
+        if kind == "equal":
+            continue
+        first, last = start + old_from, start + old_to
+        lines = new[start + new_from : start + new_to]
+        # The lines are taken to have been changed where they are, which is
+        # what tidying them does, for as far as there are lines both to go
+        # and to go there. Each is then replaced on its own, so that a cursor
+        # in one of them stays in it.
+        paired = min(last - first, len(lines))
+        differences += [
+            (first + count, first + count + 1, [line])
+            for count, line in enumerate(lines[:paired])
+            if line != old[first + count]
+        ]
+        if first + paired < last or paired < len(lines):
+            differences.append((first + paired, last, lines[paired:]))
+    return differences
+
+
 def _runs(numbers: list[int]) -> list[tuple[int, int]]:
     """The first and last of each run of neighbors among some sorted numbers."""
     runs: list[tuple[int, int]] = []
@@ -185,10 +235,15 @@ class _LineNumberArea(QWidget):
 
 
 class CodeEditor(QPlainTextEdit):
+    # Something else has changed the file on disk, created it, or deleted it.
+    file_changed = Signal()
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         # The file this editor holds; None until a new file is first saved.
         self.path: Path | None = None
+        # That file on disk, which says when something else changes it.
+        self._file: WatchedFile | None = None
         # How the file on disk ends its lines and indents, so that saving and
         # typing keep to the file's own style.
         self._newline = "\n"
@@ -246,7 +301,9 @@ class CodeEditor(QPlainTextEdit):
         Raises OSError if the file cannot be read, and UnicodeDecodeError if it
         is not UTF-8 text.
         """
-        text = self._read(path)
+        file = WatchedFile(path)
+        text = self._read(file)
+        self._watch(file)
         self.clear_extra_cursors()
         self._folds = []
         self.setPlainText(text)
@@ -257,27 +314,68 @@ class CodeEditor(QPlainTextEdit):
     def reload(self) -> None:
         """Show the file's text as it now is, after something else changed it.
 
-        Only the part that differs is replaced, so that the view and the
-        cursors stay where they are, and undo still works. Raises as `load`
-        does.
+        Only the lines that differ are replaced, and of those only the part
+        that does, so that the view and the cursors stay where they are, and
+        undo still works. Raises as `load` does.
         """
-        old, new = self.toPlainText(), self._read(self.path)
-        # How much the two have in common at the start, and after that at
-        # the end.
-        start = len(os.path.commonprefix([old, new]))
-        end = len(os.path.commonprefix([old[start:][::-1], new[start:][::-1]]))
+        old = _lines(self.toPlainText())
+        differences = _differences(old, _lines(self._read(self._file)))
+        # Where each line starts, as Qt counts, and the text ends.
+        starts = [0, *accumulate(map(utf16_length, old))]
+        # The line at the top of the view, and how far into its rows that is.
+        bar = self.verticalScrollBar()
+        top = self.firstVisibleBlock()
+        top_number, rows_down = top.blockNumber(), bar.value() - top.firstLineNumber()
         cursor = QTextCursor(self.document())
-        cursor.setPosition(utf16_length(old[:start]))
-        cursor.setPosition(utf16_length(old[: len(old) - end]), _KEEP_ANCHOR)
-        cursor.insertText(new[start : len(new) - end])
+        cursor.beginEditBlock()
+        # From the last, so that each is still where `starts` has it.
+        for first, last, lines in reversed(differences):
+            before, after = "".join(old[first:last]), "".join(lines)
+            start = _common_start(before, after)
+            end = _common_start(before[start:][::-1], after[start:][::-1])
+            same_at_end = utf16_length(before[len(before) - end :])
+            cursor.setPosition(starts[first] + utf16_length(before[:start]))
+            cursor.setPosition(starts[last] - same_at_end, _KEEP_ANCHOR)
+            cursor.insertText(after[start : len(after) - end])
+        cursor.endEditBlock()
+        # Qt keeps the view at the same line number, which the line that was
+        # at its top no longer has if there are more lines above it, or fewer.
+        added_above = sum(
+            len(lines) - (last - first)
+            for first, last, lines in differences
+            if last <= top_number
+        )
+        if added_above:
+            top_number = min(top_number + added_above, self.blockCount() - 1)
+            top = self.document().findBlockByNumber(top_number)
+            bar.setValue(top.firstLineNumber() + rows_down)
         self.document().setModified(False)
 
-    def _read(self, path: Path) -> str:
+    def changed_on_disk(self) -> bool:
+        """Whether something else has changed the file since it was last read
+        or saved here, so that saving would undo what it did.
+
+        A file that has been deleted has nothing to undo. Raises OSError if
+        the file is there but cannot be read.
+        """
+        file = self._file
+        return file is not None and file.path.exists() and file.differs()
+
+    def _watch(self, file: WatchedFile) -> None:
+        """Make a file on disk the one this editor holds, and pass on what it
+        says of changes to it."""
+        if self._file is not None:
+            self._file.deleteLater()
+        file.setParent(self)
+        file.changed.connect(self.file_changed)
+        self._file = file
+
+    def _read(self, file: WatchedFile) -> str:
         """A file's text, with every line ending as Qt has them. How the file
         ends its lines and indents is noted, for typing and saving."""
-        # newline="" keeps the file's line endings, so they can be detected.
-        with open(path, encoding="utf-8", newline="") as file:
-            text = file.read()
+        text = file.read()
+        if text is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), file.path)
         self._newline = "\r\n" if "\r\n" in text else "\n"
         uses_tabs = re.search(r"^\t", text, re.MULTILINE)
         self._indent = "\t" if uses_tabs else " " * INDENT_WIDTH
@@ -287,8 +385,12 @@ class CodeEditor(QPlainTextEdit):
         """Write the contents to the file, or to a new path. Raises OSError."""
         path = path or self.path
         text = self.toPlainText().replace("\n", self._newline)
-        with open(path, "w", encoding="utf-8", newline="") as file:
-            file.write(text)
+        file = self._file
+        if file is None or file.path != path:
+            file = WatchedFile(path)
+        file.write(text)
+        if file is not self._file:
+            self._watch(file)
         renamed = path != self.path
         self.path = path
         self.document().setModified(False)

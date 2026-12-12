@@ -102,3 +102,80 @@ def test_a_change_is_announced_once_until_the_file_is_read_again(harness, wait_u
 
     # Nobody has read "second" yet, so "third" is still a change from "first".
     wait_until(lambda: harness.changes == 2)
+
+
+def test_the_text_is_read_with_the_line_endings_it_has(harness):
+    harness.path.write_bytes(b"one\r\ntwo\r\n")
+
+    assert harness.file.read() == "one\r\ntwo\r\n"
+
+
+def test_a_change_to_the_line_endings_alone_announces_a_change(harness, wait_until):
+    harness.path.write_bytes(b"one\r\ntwo\r\n")
+    harness.file.read()
+
+    harness.path.write_bytes(b"one\ntwo\n")
+
+    wait_until(lambda: harness.changes == 1)
+
+
+def test_writing_the_file_is_not_a_change_to_announce(harness, wait_until):
+    harness.path.write_text("first")
+    harness.file.read()
+
+    harness.file.write("s\N{LATIN SMALL LETTER E WITH ACUTE}cond\r\n")
+
+    assert harness.path.read_bytes() == b"s\xc3\xa9cond\r\n"
+    # Time for the write to be noticed, then a real change to prove it was.
+    QTest.qWait(700)
+    assert harness.changes == 0
+    harness.path.write_text("third")
+    wait_until(lambda: harness.changes == 1)
+
+
+def test_writing_a_file_that_does_not_exist_creates_it_and_watches_it(
+    harness, wait_until
+):
+    harness.file.write("created")
+    assert harness.path.read_text() == "created"
+
+    harness.path.write_text("changed")
+
+    wait_until(lambda: harness.changes == 1)
+
+
+def test_a_file_differs_once_something_else_has_changed_or_deleted_it(
+    harness, patiently
+):
+    harness.path.write_text("first")
+    harness.file.read()
+    assert not harness.file.differs()
+
+    harness.path.write_text("second")
+    assert harness.file.differs()
+
+    harness.file.write("third")
+    assert not harness.file.differs()
+
+    patiently(harness.path.unlink)
+    assert harness.file.differs()
+    assert harness.file.read() is None
+    assert not harness.file.differs()
+
+
+def test_a_file_that_is_not_text_cannot_be_read_and_stays_a_change(harness):
+    harness.path.write_text("text")
+    harness.file.read()
+    harness.path.write_bytes(b"\x89PNG\xff\xfe")
+
+    with pytest.raises(UnicodeDecodeError):
+        harness.file.read()
+
+    assert harness.file.differs()
+
+
+def test_a_file_whose_folder_became_a_file_reads_as_nothing(qapp, tmp_path):
+    (tmp_path / "docs").write_text("a file, where the folder was")
+    file = WatchedFile(tmp_path / "docs" / "guide.md")
+
+    assert file.read() is None

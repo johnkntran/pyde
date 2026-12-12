@@ -238,6 +238,31 @@ def test_the_preview_shows_edits_not_yet_saved(view):
     assert view.editor.toPlainText() == "# Title\n\nA **new** line.\n"
 
 
+def test_refreshing_shows_the_text_as_it_now_is_scrolled_to_where_it_was(
+    view, wait_until
+):
+    view.editor.setPlainText("".join(f"Paragraph {n}.\n\n" for n in range(500)))
+    view.resize(400, 300)
+    view.show()
+    view.set_previewing(True)
+    preview = view.currentWidget()
+    bar = preview.verticalScrollBar()
+    wait_until(lambda: bar.maximum() > 1000)
+    bar.setValue(1000)
+
+    view.editor.setPlainText(view.editor.toPlainText() + "The last of them.\n")
+    view.refresh()
+
+    assert preview.toPlainText().endswith("The last of them.")
+    assert bar.value() == 1000
+
+
+def test_refreshing_does_nothing_while_the_editor_is_showing(view):
+    view.refresh()
+
+    assert view.currentWidget() is view.editor
+
+
 def test_a_file_without_a_preview_stays_on_its_editor(qapp, tmp_path):
     path = tmp_path / "app.py"
     path.write_text("x = 1\n")
