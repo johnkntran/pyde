@@ -67,6 +67,11 @@ def default_config_dir() -> Path:
     return Path(QStandardPaths.writableLocation(location))
 
 
+def _reason(error: OSError | UnicodeDecodeError) -> str:
+    """Why a file could not be read, in a few words."""
+    return error.strerror if isinstance(error, OSError) else "not UTF-8 text"
+
+
 class MainWindow(QMainWindow):
     def __init__(self, config_dir: Path | None = None) -> None:
         super().__init__()
@@ -452,8 +457,7 @@ class MainWindow(QMainWindow):
         try:
             editor.load(path)
         except (OSError, UnicodeDecodeError) as error:
-            reason = error.strerror if isinstance(error, OSError) else "not UTF-8 text"
-            self._report(f"Cannot open {path.name}: {reason}")
+            self._report(f"Cannot open {path.name}: {_reason(error)}")
             editor.deleteLater()
             return None
         self._add_tab(editor, focus, side)
@@ -538,7 +542,7 @@ class MainWindow(QMainWindow):
             return
         self.settings.toggle_word_wrap()
         if tab is not None:
-            tab.reload()
+            self._reload(tab)
 
     def open_keybindings(self) -> None:
         self.open_file(self.keybindings.ensure_user_file())
@@ -560,7 +564,7 @@ class MainWindow(QMainWindow):
             return False
         if editor.path is None:
             return self.save_as()
-        return self._write(editor, editor.path)
+        return self._may_overwrite(editor) and self._write(editor, editor.path)
 
     def save_as(self) -> bool:
         editor = self.current_editor()
@@ -623,6 +627,32 @@ class MainWindow(QMainWindow):
             return self.save()
         return answer == buttons.Discard
 
+    def _may_overwrite(self, editor: CodeEditor) -> bool:
+        """Ask before saving over changes that something else has made to an
+        editor's file. False means that it is not to be saved."""
+        try:
+            if not editor.changed_on_disk():
+                return True
+        except OSError:
+            # Saving will say what is wrong with the file.
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Changed on Disk")
+        box.setText(f"{editor.title} has changed on disk.")
+        box.setInformativeText(
+            "Overwrite replaces it with what you have here. Revert shows what "
+            "is on disk instead, and Undo brings your changes back."
+        )
+        role = QMessageBox.ButtonRole
+        overwrite = box.addButton("Overwrite", role.AcceptRole)
+        revert = box.addButton("Revert", role.DestructiveRole)
+        box.setDefaultButton(box.addButton(QMessageBox.StandardButton.Cancel))
+        box.exec()
+        if box.clickedButton() is revert:
+            self._reload(editor)
+        return box.clickedButton() is overwrite
+
     def _write(self, editor: CodeEditor, path: Path) -> bool:
         try:
             editor.save(path.resolve())
@@ -631,6 +661,28 @@ class MainWindow(QMainWindow):
             return False
         self._label_tab(editor)
         return True
+
+    # Changes made to open files by other programs
+
+    def _file_changed(self, editor: CodeEditor) -> None:
+        """Show what something else has done to an editor's file.
+
+        Changes not yet saved are left alone: the file is not read over
+        them, and `save` asks before writing them over the file. So is a file
+        that has been deleted, which saving puts back.
+        """
+        if not editor.document().isModified() and editor.path.exists():
+            self._reload(editor)
+
+    def _reload(self, editor: CodeEditor) -> None:
+        """Show an editor's file as it now is on disk, in place of what the
+        editor has."""
+        try:
+            editor.reload()
+        except (OSError, UnicodeDecodeError) as error:
+            self._report(f"Cannot reload {editor.title}: {_reason(error)}")
+            return
+        editor.parentWidget().refresh()
 
     # Tabs and panels
 
@@ -642,6 +694,7 @@ class MainWindow(QMainWindow):
         editor.document().modificationChanged.connect(
             lambda _modified: self._label_tab(editor)
         )
+        editor.file_changed.connect(lambda: self._file_changed(editor))
         self._label_tab(editor)
         self._show(view, focus)
 

@@ -244,6 +244,219 @@ def test_reloading_shows_a_change_to_the_file_and_keeps_the_place(
     assert editor.toPlainText() == before
 
 
+def test_reloading_changes_in_several_places_leaves_a_cursor_between_them(
+    editor, tmp_path
+):
+    lines = [f"line {number}" for number in range(100)]
+    path = tmp_path / "notes.txt"
+    path.write_text("\n".join(lines))
+    editor.load(path)
+    put_cursor(editor, editor.document().findBlockByNumber(50).position() + 3)
+
+    before = "\n".join(lines)
+    lines[2:3] = ["two", "more", "lines"]
+    del lines[90]
+    lines.append("")
+    path.write_text("\n".join(lines))
+    editor.reload()
+
+    assert editor.toPlainText() == "\n".join(lines)
+    assert editor.textCursor().block().text() == "line 50"
+    assert editor.textCursor().positionInBlock() == 3
+
+    # However many places changed, it is one step to undo.
+    press(editor, Qt.Key.Key_Z, CONTROL)
+    assert editor.toPlainText() == before
+
+
+def test_reloading_a_change_within_a_line_leaves_a_cursor_elsewhere_in_it(
+    editor, tmp_path
+):
+    path = tmp_path / "settings.json"
+    path.write_text('{\n  "word_wrap": false,\n}\n')
+    editor.load(path)
+    put_cursor(editor, len('{\n  "word'))
+
+    path.write_text('{\n  "word_wrap": true,\n}\n')
+    editor.reload()
+
+    assert editor.toPlainText() == '{\n  "word_wrap": true,\n}\n'
+    assert editor.textCursor().position() == len('{\n  "word')
+
+
+def test_reloading_a_file_with_every_line_tidied_leaves_a_cursor_in_its_line(
+    editor, tmp_path
+):
+    untidy = "".join(f"def f{n}(a,b):\n    return a+b\n\n" for n in range(100))
+    tidy = "".join(f"def f{n}(a, b):\n    return a + b\n\n" for n in range(100))
+    path = tmp_path / "app.py"
+    path.write_text(untidy + "\n\n")
+    editor.load(path)
+    line = editor.document().findBlockByNumber(150)
+    assert line.text() == "def f50(a,b):"
+    put_cursor(editor, line.position() + len("def f50"))
+
+    # No line is as it was, and there are fewer of them.
+    path.write_text(tidy.rstrip("\n") + "\n")
+    editor.reload()
+
+    assert editor.toPlainText() == tidy.rstrip("\n") + "\n"
+    assert editor.textCursor().block().text() == "def f50(a, b):"
+    assert editor.textCursor().positionInBlock() == len("def f50")
+
+
+def test_reloading_lines_added_above_the_view_keeps_its_top_line_there(
+    editor, tmp_path, wait_until
+):
+    lines = [f"line {number}" for number in range(500)]
+    path = tmp_path / "notes.txt"
+    path.write_text("\n".join(lines))
+    editor.load(path)
+    editor.resize(400, 300)
+    editor.show()
+    wait_until(lambda: editor.viewport().height() > 0)
+    editor.verticalScrollBar().setValue(300)
+    assert editor.firstVisibleBlock().text() == "line 300"
+
+    # One change below the view as well, which is to make no difference.
+    del lines[400]
+    lines[10:10] = ["added"] * 7
+    del lines[100:103]
+    path.write_text("\n".join(lines))
+    editor.reload()
+
+    assert editor.toPlainText() == "\n".join(lines)
+    assert editor.firstVisibleBlock().text() == "line 300"
+
+
+def test_reloading_a_file_with_too_many_lines_changed_to_compare_still_shows_it(
+    editor, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("pyde.editor.MAX_LINES_COMPARED", 3)
+    lines = [f"line {number}" for number in range(20)]
+    path = tmp_path / "notes.txt"
+    path.write_text("\n".join(lines))
+    editor.load(path)
+
+    lines[2] = "changed"
+    lines[15:15] = ["added"]
+    path.write_text("\n".join(lines))
+    editor.reload()
+
+    assert editor.toPlainText() == "\n".join(lines)
+
+
+def test_reloading_notes_that_the_line_endings_have_changed(editor, tmp_path):
+    path = tmp_path / "windows.txt"
+    path.write_bytes(b"one\r\ntwo\r\n")
+    editor.load(path)
+
+    path.write_bytes(b"one\ntwo\nthree\n")
+    editor.reload()
+    editor.save()
+
+    assert path.read_bytes() == b"one\ntwo\nthree\n"
+
+
+def test_reloading_a_file_that_has_gone_is_an_error_and_keeps_the_text(
+    editor, tmp_path, patiently
+):
+    path = tmp_path / "notes.txt"
+    path.write_text("text")
+    editor.load(path)
+    patiently(path.unlink)
+
+    with pytest.raises(FileNotFoundError):
+        editor.reload()
+
+    assert editor.toPlainText() == "text"
+
+
+def changes_to_file(editor):
+    """A list that gains an item each time an editor says its file changed."""
+    changes = []
+    editor.file_changed.connect(lambda: changes.append("changed"))
+    return changes
+
+
+def test_an_editor_says_when_something_else_changes_its_file(
+    editor, tmp_path, wait_until
+):
+    path = tmp_path / "notes.txt"
+    path.write_text("first")
+    editor.load(path)
+    changes = changes_to_file(editor)
+    assert not editor.changed_on_disk()
+
+    path.write_text("second")
+
+    assert editor.changed_on_disk()
+    wait_until(lambda: changes)
+    # What to do about it is left to whoever is told.
+    assert editor.toPlainText() == "first"
+
+
+def test_saving_is_not_a_change_made_by_something_else(editor, tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_text("first")
+    editor.load(path)
+    changes = changes_to_file(editor)
+
+    editor.appendPlainText("more")
+    editor.save()
+
+    assert not editor.changed_on_disk()
+    # Time for the save to be noticed.
+    QTest.qWait(700)
+    assert not changes
+
+
+def test_a_file_saved_under_a_new_name_is_the_one_watched(editor, tmp_path, wait_until):
+    old, new = tmp_path / "old.txt", tmp_path / "new.txt"
+    old.write_text("text")
+    editor.load(old)
+    editor.save(new)
+    changes = changes_to_file(editor)
+
+    old.write_text("changed")
+    QTest.qWait(700)
+    assert not changes
+    assert not editor.changed_on_disk()
+
+    new.write_text("changed")
+    wait_until(lambda: changes)
+    assert editor.changed_on_disk()
+
+
+def test_a_file_never_saved_or_since_deleted_has_not_changed_on_disk(
+    editor, tmp_path, patiently
+):
+    assert not editor.changed_on_disk()
+    path = tmp_path / "notes.txt"
+    editor.save(path)
+    assert not editor.changed_on_disk()
+
+    patiently(path.unlink)
+
+    assert not editor.changed_on_disk()
+
+
+def test_a_save_that_fails_leaves_the_editor_with_the_file_it_had(
+    editor, tmp_path, wait_until
+):
+    path = tmp_path / "notes.txt"
+    path.write_text("first")
+    editor.load(path)
+
+    with pytest.raises(FileNotFoundError):
+        editor.save(tmp_path / "no-such-folder" / "notes.txt")
+
+    assert editor.path == path
+    changes = changes_to_file(editor)
+    path.write_text("second")
+    wait_until(lambda: changes)
+
+
 def test_the_line_number_gutter_widens_for_longer_files(editor):
     editor.setPlainText("\n".join(["line"] * 99))
     narrow = editor.line_number_area_width()

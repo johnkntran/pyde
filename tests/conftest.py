@@ -34,6 +34,7 @@ def no_unexpected_dialogs(monkeypatch):
         raise AssertionError("a dialog opened that the test did not expect")
 
     monkeypatch.setattr(QMessageBox, "warning", unexpected)
+    monkeypatch.setattr(QMessageBox, "exec", unexpected)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", unexpected)
     monkeypatch.setattr(QFileDialog, "getSaveFileName", unexpected)
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", unexpected)
