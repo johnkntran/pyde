@@ -41,6 +41,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget
 
+from pyde.comments import comment_marks
 from pyde.highlighter import SyntaxHighlighter, lexer_for, utf16_length
 from pyde.watched_file import WatchedFile
 
@@ -241,6 +242,15 @@ def _differences(old: list[str], new: list[str]) -> list[tuple[int, int, list[st
         if first + paired < last or paired < len(lines):
             differences.append((first + paired, last, lines[paired:]))
     return differences
+
+
+def _remove(line: QTextBlock, start: int, end: int) -> None:
+    """Remove part of a line: from one character of its text to another."""
+    text = line.text()
+    edit = QTextCursor(line)
+    edit.setPosition(line.position() + utf16_length(text[:start]))
+    edit.setPosition(line.position() + utf16_length(text[:end]), _KEEP_ANCHOR)
+    edit.removeSelectedText()
 
 
 def _runs(numbers: list[int]) -> list[tuple[int, int]]:
@@ -1004,6 +1014,67 @@ class CodeEditor(QPlainTextEdit):
                         end = block.position() + removable.end()
                         line.setPosition(end, _KEEP_ANCHOR)
                         line.removeSelectedText()
+
+    # Comments
+
+    def toggle_line_comment(self) -> bool:
+        """Comment out every line the cursors are on, or that their
+        selections touch, as one undo step. If all of them are comments
+        already, they are made code again.
+
+        Blank lines are left as they are, unless there are no others. Returns
+        False if Pyde does not know how a comment is written in this file.
+        """
+        name = self.path.name if self.path else ""
+        marks = comment_marks(name, self.toPlainText())
+        if marks is None:
+            return False
+        if self.isReadOnly():
+            return True
+        before, after = marks
+        document = self.document()
+        lines = [document.findBlockByNumber(line) for line in self._selected_lines()]
+        lines = [line for line in lines if line.text().strip()] or lines
+
+        def is_comment(line: QTextBlock) -> bool:
+            code = line.text().strip()
+            return (
+                len(code) >= len(before) + len(after)
+                and code.startswith(before)
+                and code.endswith(after)
+            )
+
+        def indent(line: QTextBlock) -> str:
+            return line.text()[: len(line.text()) - len(line.text().lstrip())]
+
+        uncomment = all(map(is_comment, lines))
+        # The marks go in at the same column of every line: as far in as the
+        # line that is indented least.
+        column = len(os.path.commonprefix([indent(line) for line in lines]))
+        with self._one_undo_step():
+            for line in lines:
+                # What comes after the code is dealt with first, and the
+                # line read again, as the two marks may have one space
+                # between them and nothing else.
+                if uncomment and after:
+                    code_end = len(line.text().rstrip())
+                    spaced = line.text().endswith(" " + after, 0, code_end)
+                    _remove(line, code_end - len(after) - spaced, code_end)
+                if uncomment:
+                    start = len(indent(line))
+                    spaced = line.text().startswith(before + " ", start)
+                    _remove(line, start, start + len(before) + spaced)
+                    continue
+                edit = QTextCursor(line)
+                if after:
+                    code_end = max(len(line.text().rstrip()), column)
+                    edit.setPosition(
+                        line.position() + utf16_length(line.text()[:code_end])
+                    )
+                    edit.insertText(" " + after)
+                edit.setPosition(line.position() + column)
+                edit.insertText(before + " ")
+        return True
 
     @contextmanager
     def _one_undo_step(self) -> Iterator[None]:

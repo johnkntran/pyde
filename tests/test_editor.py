@@ -276,6 +276,191 @@ def test_saving_a_file_with_no_indented_lines_left_keeps_its_indentation(
     assert typed_by_tab(editor) == "  "
 
 
+def load(editor, tmp_path, name, text):
+    """Show a file of this name, which says what language it is in."""
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    editor.load(path)
+
+
+def select_lines(editor, first, last):
+    """Select from part of the way into one line to part of the way into
+    another, counted from 1."""
+    document = editor.document()
+    start = document.findBlockByNumber(first - 1).position() + 1
+    end = document.findBlockByNumber(last - 1).position() + 1
+    put_cursor(editor, end, anchor=start)
+
+
+def test_toggling_comments_out_the_line_the_cursor_is_on_and_back(editor, tmp_path):
+    load(editor, tmp_path, "app.py", "x = 1\ny = 2\n")
+    put_cursor(editor, len("x = 1\ny"))
+
+    assert editor.toggle_line_comment()
+    assert editor.toPlainText() == "x = 1\n# y = 2\n"
+    # The cursor is where it was in the code.
+    assert editor.textCursor().position() == len("x = 1\n# y")
+
+    assert editor.toggle_line_comment()
+    assert editor.toPlainText() == "x = 1\ny = 2\n"
+    assert editor.textCursor().position() == len("x = 1\ny")
+
+
+def test_every_line_a_selection_touches_is_commented_out_as_one_undo_step(
+    editor, tmp_path
+):
+    load(editor, tmp_path, "app.js", "a();\nb();\nc();\nd();\n")
+    select_lines(editor, 1, 3)
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == "// a();\n// b();\n// c();\nd();\n"
+
+    editor.undo()
+    assert editor.toPlainText() == "a();\nb();\nc();\nd();\n"
+
+
+def test_the_marks_line_up_at_the_least_indentation_and_blank_lines_are_skipped(
+    editor, tmp_path
+):
+    code = "def f():\n    if x:\n        return 1\n\n    return 2\n"
+    load(editor, tmp_path, "app.py", code)
+    select_lines(editor, 2, 5)
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == (
+        "def f():\n    # if x:\n    #     return 1\n\n    # return 2\n"
+    )
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == code
+
+
+def test_lines_indented_with_tabs_are_commented_after_the_tabs_they_share(
+    editor, tmp_path
+):
+    load(editor, tmp_path, "Makefile", "all:\n\techo one\n\t\techo two\n")
+    select_lines(editor, 2, 3)
+
+    editor.toggle_line_comment()
+
+    assert editor.toPlainText() == "all:\n\t# echo one\n\t# \techo two\n"
+
+
+def test_lines_of_which_only_some_are_comments_are_all_commented_out(editor, tmp_path):
+    load(editor, tmp_path, "app.py", "# a\nb\n")
+    editor.selectAll()
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == "# # a\n# b\n"
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == "# a\nb\n"
+
+
+def test_uncommenting_takes_off_the_mark_and_one_space_after_it_if_there_is_one(
+    editor, tmp_path
+):
+    load(editor, tmp_path, "app.py", "#a\n#  b\n    # c\n")
+    editor.selectAll()
+
+    editor.toggle_line_comment()
+
+    assert editor.toPlainText() == "a\n b\n    c\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "code", "commented"),
+    [
+        (
+            "index.html",
+            "<p>one</p>\n  <p>two</p>\n",
+            "<!-- <p>one</p> -->\n<!--   <p>two</p> -->\n",
+        ),
+        ("style.css", "a { color: red; }\n", "/* a { color: red; } */\n"),
+        ("README.md", "Some words.\n", "<!-- Some words. -->\n"),
+        # A character that Qt counts as two comes before the closing mark.
+        (
+            "index.html",
+            "<p>\N{SLIGHTLY SMILING FACE}</p>\n",
+            "<!-- <p>\N{SLIGHTLY SMILING FACE}</p> -->\n",
+        ),
+    ],
+)
+def test_a_language_with_a_mark_to_close_a_comment_gets_both_on_each_line(
+    editor, tmp_path, name, code, commented
+):
+    load(editor, tmp_path, name, code)
+    editor.selectAll()
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == commented
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == code
+
+
+def test_comments_with_nothing_in_them_are_uncommented_to_nothing(editor, tmp_path):
+    load(editor, tmp_path, "index.html", "<!-- -->\n<!---->\n  <!--  -->\n")
+    editor.selectAll()
+
+    editor.toggle_line_comment()
+
+    assert editor.toPlainText() == "\n\n  \n"
+
+
+@pytest.mark.parametrize(
+    ("name", "commented"),
+    [("app.py", "x\n# \n"), ("index.html", "x\n<!--  -->\n")],
+)
+def test_a_blank_line_on_its_own_is_commented_out_ready_to_type_in(
+    editor, tmp_path, name, commented
+):
+    load(editor, tmp_path, name, "x\n\n")
+    put_cursor(editor, len("x\n"))
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == commented
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == "x\n\n"
+
+
+def test_with_several_cursors_it_is_the_lines_of_each(editor, tmp_path):
+    load(editor, tmp_path, "app.py", "one\ntwo\nthree\n")
+    place_cursors(editor, 1, len("one\ntwo\nth"))
+
+    editor.toggle_line_comment()
+    assert editor.toPlainText() == "# one\ntwo\n# three\n"
+
+    editor.undo()
+    assert editor.toPlainText() == "one\ntwo\nthree\n"
+
+
+def test_a_file_never_saved_is_commented_with_the_commonest_mark(editor):
+    editor.setPlainText("words")
+
+    assert editor.toggle_line_comment()
+
+    assert editor.toPlainText() == "# words"
+
+
+def test_a_language_with_no_comments_is_left_alone(editor, tmp_path):
+    load(editor, tmp_path, "changes.diff", "+added\n-removed\n")
+
+    assert not editor.toggle_line_comment()
+
+    assert editor.toPlainText() == "+added\n-removed\n"
+
+
+def test_a_file_that_is_not_to_be_edited_is_left_alone(editor, tmp_path):
+    load(editor, tmp_path, "app.py", "x = 1\n")
+    editor.setReadOnly(True)
+
+    assert editor.toggle_line_comment()
+
+    assert editor.toPlainText() == "x = 1\n"
+
+
 def test_return_keeps_the_indentation_of_the_current_line(editor):
     editor.setPlainText("    indented")
     put_cursor(editor, len("    indented"))
