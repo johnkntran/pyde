@@ -58,6 +58,10 @@ What differs from macOS:
   lines are the exception, as they work only in a file: ctrl+d still ends a
   shell's input.
 - **Go to Line…** is alt+g, because ctrl+g is **Find Next** there.
+- In a file, alt+left and alt+right take the cursor to the start and the end
+  of its line, as `cmd+left` and `cmd+right` do on a Mac, and with shift held
+  they select that far. With several cursors, each goes to the end of its own
+  line. Home and End still do the same.
 - Settings are kept in `%APPDATA%\Pyde`.
 - In the file tree's menu, **Reveal in Finder** is **Reveal in File
   Explorer**, and **Move to Trash** is **Move to Recycle Bin**.

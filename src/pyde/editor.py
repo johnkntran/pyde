@@ -3,6 +3,7 @@
 import errno
 import os
 import re
+import sys
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -128,6 +129,47 @@ def _is_plain(event: QKeyEvent) -> bool:
         Qt.KeyboardModifier.NoModifier,
         Qt.KeyboardModifier.KeypadModifier,
     )
+
+
+# The arrows that, with Alt held, take the cursor to an end of its line.
+_LINE_ENDS = {
+    Qt.Key.Key_Left: _MOVE.StartOfLine,
+    Qt.Key.Key_Right: _MOVE.EndOfLine,
+}
+# The modifiers that make something else of Alt with an arrow. Shift is not
+# one, as it selects, and nor is the mark of a key on the numeric keypad.
+# Alt with Control is the key that some keyboards call AltGr.
+_NOT_WITH_ALT = (
+    Qt.KeyboardModifier.ControlModifier
+    | Qt.KeyboardModifier.MetaModifier
+    | Qt.KeyboardModifier.GroupSwitchModifier
+)
+
+
+def _line_end_move(
+    event: QKeyEvent,
+) -> tuple[QTextCursor.MoveOperation, QTextCursor.MoveMode] | None:
+    """How a key moves the cursor, if it is one that takes it to an end of
+    its line where the keyboard has no Command key: Alt with the left or the
+    right arrow, and Shift as well to select as far.
+
+    Qt's keys for that there are Home and End, which are a reach, and they
+    still work. On a Mac it is Command with an arrow, and Alt with one moves
+    by a word, so there the keys are left to Qt.
+    """
+    if sys.platform == "darwin":
+        return None
+    operation = _LINE_ENDS.get(event.key())
+    # The modifiers are looked for one by one, not compared once the others
+    # are taken off with `~`. On Windows that takes Alt off as well: one of
+    # Qt's modifier values is negative there, which Python's flags do not
+    # expect.
+    modifiers = event.modifiers()
+    alt = modifiers & Qt.KeyboardModifier.AltModifier
+    if operation is None or not alt or modifiers & _NOT_WITH_ALT:
+        return None
+    selecting = modifiers & Qt.KeyboardModifier.ShiftModifier
+    return operation, _KEEP_ANCHOR if selecting else _MOVE_ANCHOR
 
 
 def _is_word_character(character: str) -> bool:
@@ -964,7 +1006,10 @@ class CodeEditor(QPlainTextEdit):
                 cursor = self.textCursor()
                 cursor.setVisualNavigation(True)
                 self.setTextCursor(cursor)
-            if self.isReadOnly() or not _is_plain(event):
+            line_end = None if self.isReadOnly() else _line_end_move(event)
+            if line_end is not None:
+                self.moveCursor(*line_end)
+            elif self.isReadOnly() or not _is_plain(event):
                 super().keyPressEvent(event)
             elif key == Qt.Key.Key_Tab:
                 self._indent_to_next_stop()
