@@ -2,10 +2,16 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QFont, QTextCursor, QTextFormat
+from PySide6.QtGui import QFont, QTextCharFormat, QTextCursor, QTextFormat
 
 from pyde.editor import CodeEditor
-from pyde.preview import FileView, MarkdownPreview, TablePreview, can_preview
+from pyde.preview import (
+    WORD_JOINER,
+    FileView,
+    MarkdownPreview,
+    TablePreview,
+    can_preview,
+)
 
 
 @pytest.mark.parametrize(
@@ -117,6 +123,170 @@ def test_relative_links_are_relative_to_the_files_folder(qapp, tmp_path):
     # Compared as paths: Qt writes a Windows path with forward slashes.
     link = preview.document().baseUrl().resolved(QUrl("docs/other.md"))
     assert Path(link.toLocalFile()) == tmp_path / "docs" / "other.md"
+
+
+# HTML in Markdown
+
+
+def shown(tmp_path, text):
+    """The words a Markdown preview shows for `text`."""
+    preview = MarkdownPreview()
+    preview.show_text(text, tmp_path / "README.md")
+    return preview.toPlainText()
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "<br>",
+        "<BR>",
+        "<br/>",
+        "<br />",
+        "<hr>",
+        '<img src="logo.png" width="32">',
+        '<img src="logo.png"\n  width="32">',
+        '<img src="logo.png" alt="a > b">',
+        '<img src="logo.png"></img>',
+    ],
+)
+def test_the_text_after_a_tag_that_has_no_closing_tag_is_shown(qapp, tmp_path, tag):
+    text = shown(tmp_path, f"Before{tag}after.\n\n## Later\n\nThe **end**.\n")
+
+    assert "Before" in text and "after." in text
+    assert text.endswith("Later\nThe end.")
+
+
+def test_a_break_tag_breaks_the_line(qapp, tmp_path):
+    assert shown(tmp_path, "One<br>two.\n") == "One\ntwo."
+
+
+def test_tags_that_are_closed_still_format_their_words(qapp, tmp_path):
+    preview = MarkdownPreview()
+
+    preview.show_text("Water is H<sub>2</sub>O, they say.\n", tmp_path / "README.md")
+
+    assert preview.toPlainText() == "Water is H2O, they say."
+    assert format_at(preview, "2O").verticalAlignment() == (
+        QTextCharFormat.VerticalAlignment.AlignSubScript
+    )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Run it on <file> and wait.",
+        "It returns a List<String> of names.",
+        "The end tag </section> on its own.",
+        "<name>",
+        "<prefix>-job is its name.",
+        "<p>An old way to begin a paragraph.",
+    ],
+)
+def test_a_tag_with_no_partner_is_shown_as_it_was_written(qapp, tmp_path, line):
+    text = shown(tmp_path, f"{line}\n\nThe **end**.\n")
+
+    assert text == f"{line}\nThe end."
+    # Nothing is left of what kept the tag from being read as one.
+    assert WORD_JOINER not in text
+
+
+def test_a_tag_with_no_partner_does_not_unsettle_the_tags_around_it(qapp, tmp_path):
+    text = shown(tmp_path, "Copy <src> to <dest>, then press <kbd>Enter</kbd>.\n")
+
+    assert text == "Copy <src> to <dest>, then press Enter."
+
+
+def test_a_tag_with_no_partner_inside_other_html_is_shown_too(qapp, tmp_path):
+    text = shown(tmp_path, "<b>Copy <src> here</b>, they said.\n\nThe **end**.\n")
+
+    assert text == "Copy <src> here, they said.\nThe end."
+
+
+def test_a_tag_with_no_partner_is_formatted_like_the_words_around_it(qapp, tmp_path):
+    preview = MarkdownPreview()
+
+    preview.show_text("# Deploy to <env> today\n", tmp_path / "README.md")
+
+    (heading,) = blocks(preview)
+    assert heading.text() == "Deploy to <env> today"
+    assert heading.blockFormat().headingLevel() == 1
+    for word in ("Deploy", "env", "today"):
+        assert format_at(preview, word).fontWeight() == QFont.Weight.Bold
+
+
+def test_a_link_to_a_file_named_in_angle_brackets_still_goes_there(qapp, tmp_path):
+    preview = MarkdownPreview()
+
+    preview.show_text("See [the notes](<my notes.md>).\n", tmp_path / "README.md")
+
+    assert preview.toPlainText() == "See the notes."
+    assert format_at(preview, "notes").anchorHref() == "my notes.md"
+
+
+@pytest.mark.parametrize(
+    "comment",
+    [
+        "<!-- a note -->",
+        "<!--\nA note over\n\nseveral lines.\n-->",
+        '<!-- see <a href="other.md">the other file -->',
+        "<!-- a rule: <hr> -->",
+    ],
+)
+def test_a_comment_is_not_shown_and_the_text_after_it_is(qapp, tmp_path, comment):
+    text = shown(tmp_path, f"# Title\n\n{comment}\n\nThe **end**.\n")
+
+    assert text == "Title\nThe end."
+
+
+def test_html_in_code_is_shown_as_it_was_written(qapp, tmp_path):
+    fenced = '<br>\n<!-- kept -->\n<img src="logo.png">'
+
+    text = shown(
+        tmp_path,
+        f"Write `<br>` or ``a ` and <hr>`` for these.\n\n```html\n{fenced}\n```\n\n"
+        f"~~~\n{fenced}\n~~~\n\nThe **end**.\n",
+    )
+
+    assert text == (
+        f"Write <br> or a ` and <hr> for these.\n{fenced}\n{fenced}\nThe end."
+    )
+
+
+def test_a_code_span_keeps_a_tag_that_begins_its_second_line(qapp, tmp_path):
+    # Qt would read a line that begins with some tags as HTML, code span or not.
+    text = shown(tmp_path, "Run `tool --name\n<prefix>-job` now.\n\nThe **end**.\n")
+
+    assert text == "Run tool --name <prefix>-job now.\nThe end."
+
+
+def test_html_in_indented_code_is_shown_as_it_was_written(qapp, tmp_path):
+    code = '<!-- a note -->\n<meta name="a">\n<item>'
+    indented = "".join(f"    {line}\n" for line in code.splitlines())
+
+    text = shown(tmp_path, f"Add these:\n\n{indented}\nThe **end**.\n")
+
+    assert text == f"Add these:\n{code}\nThe end."
+
+
+def test_html_set_in_under_a_list_item_is_not_code(qapp, tmp_path):
+    text = shown(
+        tmp_path,
+        "1. Step one:\n\n    One<br>two <!-- a note -->for <name>.\n\n2. Step two.\n",
+    )
+
+    assert text == "Step one:\nOne\ntwo for <name>.\nStep two."
+
+
+def test_a_tag_escaped_with_a_backslash_is_shown_as_it_was_written(qapp, tmp_path):
+    text = shown(tmp_path, "Write \\<br> or \\<!-- a note --> for these.\n")
+
+    assert text == "Write <br> or <!-- a note --> for these."
+
+
+def test_a_code_block_left_open_runs_to_the_end_of_the_file(qapp, tmp_path):
+    assert shown(tmp_path, "Before.\n\n```\n<br>\n<!-- kept\n") == (
+        "Before.\n<br>\n<!-- kept"
+    )
 
 
 # Tables
